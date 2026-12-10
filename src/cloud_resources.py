@@ -95,6 +95,11 @@ def resources():
     out={'measuredAt':time.time(),'limits':config(),'memory':memory(),'stats':info('stats',('instantaneous_ops_per_sec','total_net_input_bytes','total_net_output_bytes','instantaneous_input_kbps','instantaneous_output_kbps','uptime_in_seconds')),'clients':info('clients',('connected_clients','blocked_clients')),'server':info('server',('uptime_in_seconds',)),'providerBilling':None}
     from version_routes import aliases
     out['nativeVersionRoutes']=aliases()
+    import owner_auth, spectator, web_crossplay
+    out['ownerPasswordConfigured']=owner_auth.configured()
+    out['autoRecordBalance']=web_crossplay.auto_record_balance()
+    out['operatorSpectator']=spectator.operator_enabled()
+    out['versionRegistrySource']='card_content_gate.json' if owner_auth.hosted() else 'operator-registry'
     out['readiness']={'configurationIssues':production_issues(),'productionMode':config()['production'],'providerLimitsVerified':False,'backupRestoreVerified':False,'publicAuthenticationReady':False}
     try:
         # Linux current RSS, not provider RAM billing or container-wide memory.

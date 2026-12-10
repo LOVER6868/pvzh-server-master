@@ -113,8 +113,10 @@ def download():
 
 
 def acknowledge(match_id):
+    import owner_auth
     if not authorized() or not _MATCH_ID.fullmatch(match_id):
         return {}, 404
+    if owner_auth.hosted() and not owner_auth.ack_authorized():return {"error":"Owner password required to acknowledge exported records"},403
     if _outbox is not None:
         try:
             _outbox.acknowledge(match_id)
@@ -149,7 +151,9 @@ def get_record(match_id):
 
 
 def acknowledge_batch():
+    import owner_auth
     if not authorized(): return {},404
+    if owner_auth.hosted() and not owner_auth.ack_authorized():return {"error":"Owner password required to acknowledge exported records"},403
     body=request.get_json(silent=True)
     ids=body.get('matchIds') if isinstance(body,dict) else None
     if not isinstance(ids,list) or len(ids)>32 or any(not isinstance(i,str) or not _MATCH_ID.fullmatch(i) for i in ids): return {},400
@@ -173,7 +177,10 @@ def storage():
 def purge():
     # Separate opt-in administrative credential. No active session keys touched.
     admin=os.environ.get('PVZH_BALANCE_ADMIN_TOKEN','')
-    if not admin or not hmac.compare_digest(request.headers.get('Authorization','').encode(),('Bearer '+admin).encode()): return {},404
+    import owner_auth
+    if owner_auth.hosted():
+        if not owner_auth.authorized():return {},404
+    elif not admin or not hmac.compare_digest(request.headers.get('Authorization','').encode(),('Bearer '+admin).encode()): return {},404
     body=request.get_json(silent=True)
     if not isinstance(body,dict) or body.get('confirmation')!='DELETE' or type(body.get('olderThanSeconds')) is not int or not 0<=body['olderThanSeconds']<=315360000: return {},400
     cutoff=time.time()-body['olderThanSeconds']

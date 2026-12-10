@@ -42,6 +42,16 @@ def load_policy():
 
 # Load once at worker startup (update policy => restart server).
 ENABLED, ALLOWED = load_policy()
+# Optional per-fingerprint engine mode. Do not assume one digest can safely run both rulesets.
+with CONFIG_PATH.open(encoding='utf-8') as f:
+    HYBRID_RULESETS = json.load(f).get('hybrid_rulesets', {})
+if not isinstance(HYBRID_RULESETS,dict) or any(
+    not isinstance(k,str) or not HEX256.fullmatch(k) or v not in ('stock','custom')
+    for k,v in HYBRID_RULESETS.items()
+):
+    raise RuntimeError('card_content_gate.json: hybrid_rulesets must map digests to stock or custom')
+if ENABLED and os.environ.get('PVZH_CLOUD_PRODUCTION')=='1' and sum(2 if HYBRID_RULESETS.get(d,'custom')=='custom' else 1 for d in set(ALLOWED))>128:
+    raise RuntimeError('Hosted fingerprint policy exceeds 128 generated version profiles')
 UNVERIFIED_CARD_DATA = os.environ.get('PVZH_UNVERIFIED_CARD_DATA', '')
 if UNVERIFIED_CARD_DATA and (not ENABLED or UNVERIFIED_CARD_DATA not in ALLOWED):
     raise RuntimeError('Unverified pool requires an enabled content gate and an allowlisted card-data fingerprint')

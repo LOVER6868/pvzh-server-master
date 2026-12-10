@@ -71,8 +71,14 @@ def _store(record):
                 _log.warning('Casual balance outbox full; dropping new summary')
             elif record.get('matchType')!='hybrid_test':
                 # Ordinary native clients do not use this separate capture stream.
-                try:r.delete('pvzh:relay:commands:'+record['matchId'])
-                except RedisError:pass
+                # Private spectators may still need the completed native stream.
+                # Retain the existing bounded Redis TTL rather than refreshing it.
+                try:
+                    import spectator
+                    if not spectator.capture_enabled(record['matchId']):r.delete('pvzh:relay:commands:'+record['matchId'])
+                except Exception:
+                    # Preserve the stream if spectator state cannot be established.
+                    pass
             # Hybrid Web clients still need the accepted stream after export;
             # its existing TTL handles cleanup after the final Web poll.
             return

@@ -15,6 +15,10 @@ from utils import r
 
 bp = Blueprint('spectator', __name__, url_prefix='/spectator/v1')
 MAX_MATCHES = 16
+
+def match_limit():
+    try:return max(1,min(128,int(os.environ.get('PVZH_SPECTATOR_MAX_MATCHES','64' if operator_enabled() else str(MAX_MATCHES)))))
+    except ValueError:return MAX_MATCHES
 MAX_SETUP = 48 * 1024
 MAX_COMMANDS = 2048
 BATCH = 32
@@ -29,9 +33,17 @@ _entries = OrderedDict()
 _lock = RLock()
 
 
+def operator_enabled():
+    return (os.environ.get('PVZH_CLOUD_PRODUCTION')=='1' and
+            os.environ.get('PVZH_HOSTED_OPERATOR_SPECTATOR')=='1' and
+            os.environ.get('PVZH_CURSOR_RELAY')=='1' and
+            len(os.environ.get('PVZH_BALANCE_TOKEN',''))>=24)
+
 def enabled():
+    if os.environ.get('PVZH_CLOUD_PRODUCTION') == '1':
+        import anonymous_matchmaking as A
+        return operator_enabled() or (A.hosted_spectator() and A.enabled())
     return (os.environ.get('PVZH_SPECTATOR_LOCAL') == '1'
-            and os.environ.get('PVZH_CLOUD_PRODUCTION') != '1'
             and len(os.environ.get('PVZH_SPECTATOR_TOKEN', '')) >= 32)
 
 
@@ -40,9 +52,13 @@ def guard():
     if not enabled(): return {'error': 'Local spectator pilot disabled'}, 404
     if request.headers.get('Origin') not in ORIGINS: return {'error': 'Spectator origin not allowed'}, 403
     if request.method == 'OPTIONS': return '', 204
-    expected = 'Bearer ' + os.environ['PVZH_SPECTATOR_TOKEN']
-    supplied = request.headers.get('Authorization', '')
-    if hmac.compare_digest(expected.encode(), supplied.encode()):return None
+    if operator_enabled():
+        expected='Bearer '+os.environ['PVZH_BALANCE_TOKEN']
+        if hmac.compare_digest(expected.encode(),request.headers.get('Authorization','').encode()):return None
+    if os.environ.get('PVZH_CLOUD_PRODUCTION') != '1':
+        expected = 'Bearer ' + os.environ['PVZH_SPECTATOR_TOKEN']
+        supplied = request.headers.get('Authorization', '')
+        if hmac.compare_digest(expected.encode(), supplied.encode()):return None
     if os.environ.get('PVZH_ANONYMOUS_LOCAL')=='1' or os.environ.get('PVZH_HOSTED_NATIVE_QUEUE')=='1':
         import anonymous_matchmaking as A
         t=A.bearer()
@@ -107,23 +123,32 @@ def _add(key, entry):
     with _lock:
         _prune()
         if key in _entries: return
-        if len(_entries) >= MAX_MATCHES:
+        if len(_entries) >= match_limit():
             # Retired/terminal streams must not prevent new matches being captured.
             for old in list(_entries):
                 if _snapshot(_entries[old]).get('status') in ('finished','ended','gone','fault'):
                     del _entries[old]
                     break
-        if len(_entries) >= MAX_MATCHES: return
+        if len(_entries) >= match_limit(): return
         _entries[key] = {**entry, 'created': time.monotonic(), 'cachedAt': -1, 'cache': None, 'seenTotal': 0}
 
 
 def track_web(room):
     if enabled() and WEB_ID.fullmatch(room):
+        if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1' and not operator_enabled():
+            import anonymous_matchmaking as A
+            if not A.policy('web-'+room):return
         _add('web-'+room, {'kind':'web-web','room':room})
 
 
 def track_native(session, pid, opponent, content, initial, board, hybrid=None):
     if not enabled() or not NATIVE_ID.fullmatch(session or ''): return
+    if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1' and not operator_enabled():
+        import anonymous_matchmaking as A
+        allowed=A.ids('PVZH_ANONYMOUS_FULLINFO_PERSONAS')
+        if hybrid:
+            if not hybrid.get('anonymousFull') or hybrid.get('targetPlayerId') not in allowed:return
+        elif not {pid,opponent}<=allowed:return
     import cursor_relay
     if not cursor_relay.ENABLED: return
     if hybrid:
@@ -139,6 +164,10 @@ def track_native(session, pid, opponent, content, initial, board, hybrid=None):
             identity.update(identityKind='unverified-pool',digest=content.removeprefix('unverified:'))
         elif HEX.fullmatch(content):
             identity.update(identityKind='native',digest=content,verified=True)
+            if operator_enabled():
+                import content_gate as C
+                if C.ENABLED and content in C.ALLOWED:
+                    identity.update(versionId='p-'+content,rulesetMode=C.HYBRID_RULESETS.get(content,'custom'))
     setup = {'initial':{k:initial[k] for k in ('entityModel','rngSeedData')},'board':board,'identity':identity}
     if len(json.dumps(setup,separators=(',',':')).encode()) > MAX_SETUP: return
     # Do not claim a complete stream if a command arrived before tracking.

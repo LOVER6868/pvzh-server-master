@@ -101,8 +101,11 @@ def compatible(x):
     version=x.get('versionId');require(version is None or isinstance(version,str) and re.fullmatch(r'(?:stock|custom|[pv]-[0-9a-f]{64})',version),'Invalid version')
     return {'catalog':x['catalog'],'engine':x['engine'],**({'versionId':version} if version is not None else {})}
 
+def auto_record_balance():
+    return os.environ.get('PVZH_AUTO_RECORD_BALANCE')=='1'
+
 def balance_available():
-    return (os.environ.get('PVZH_WEBPLAY_BALANCE_ENABLED')=='1' and
+    return ((auto_record_balance() or os.environ.get('PVZH_WEBPLAY_BALANCE_ENABLED')=='1') and
             os.environ.get('PVZH_BALANCE_DURABLE')=='1' and bool(os.environ.get('PVZH_BALANCE_TOKEN')))
 
 def canonical(x): return json.dumps(x, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
@@ -191,7 +194,7 @@ def ready(s):
 def create():
     x=body(); side=x.get('side'); require(side in SIDES,'Invalid faction'); comp=compatible(x); profile=deck(x.get('deck'))
     room=secrets.token_hex(12); invite=side_token(); token=side_token()
-    opt=x.get('balance',False); require(type(opt) is bool,'Invalid Balance option'); require(not opt or balance_available(),'Web Balance requires the local durable Balance service',409)
+    opt=x.get('balance',False); require(type(opt) is bool,'Invalid Balance option'); opt=opt or auto_record_balance(); require(not opt or balance_available(),'Web Balance requires the local durable Balance service',409)
     version=x.get('versionId')
     if version is not None and (not isinstance(version,str) or not re.fullmatch(r'(?:stock|custom|[pv]-[0-9a-f]{64})',version)):version=None
     s={'spectatorVersion':version,'balance':opt,'balanceStatus':'waiting' if opt else 'disabled','startedAt':time.time(),'compat':comp,'seed':str(secrets.randbits(32)),'board':web_board(),'invite':invite,'tokens':{side:token},'decks':{side:profile},'names':{side:display_name(x.get('name'),side)},'actions':[],'acks':{},'fault':None,'finished':False}
@@ -213,7 +216,7 @@ def join(room):
         require(isinstance(x.get('invite'),str) and secrets.compare_digest(x['invite'].encode(),s['invite'].encode()),'Invalid invitation',403)
         require(comp==s['compat'],'Catalog or engine mismatch',409)
         side=next(v for v in SIDES if v not in s['tokens']); require(x.get('side')==side,'Choose '+side,409)
-        require(not s.get('balance') or x.get('balance') is True,'Host enabled Balance recording; tick the Balance checkbox to consent',409)
+        require(not s.get('balance') or auto_record_balance() or x.get('balance') is True,'Host enabled Balance recording; tick the Balance checkbox to consent',409)
         name=display_name(x.get('name'),side); token=side_token(); s['tokens'][side]=token;s['decks'][side]=profile;s.setdefault('names',{})[side]=name;s['invite']='';save(key,s);audit('join',key,s,side=side,name=name,deck=profile)
         try:
             import spectator

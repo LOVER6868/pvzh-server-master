@@ -24,12 +24,30 @@ def load_file(path):
     if not path.exists():return {}
     return json.loads(path.read_text(encoding='utf8'))
 
+def configured_native_profiles():
+    """Hosted native profiles are derived from the deployed content gate, not Redis."""
+    import content_gate as C
+    if not C.ENABLED:return {}
+    # Read once per worker with the content policy; ruleset is explicit or custom by default.
+    modes=C.HYBRID_RULESETS
+    result={}
+    for digest in C.ALLOWED:
+        mode=modes.get(digest,'custom')
+        for version in ('p-'+digest,'custom') if mode=='custom' else ('p-'+digest,):
+            p=profile({'digest':digest,'identityKind':'native','versionId':version,'rulesetMode':mode,'protocol':'casual-v1','label':mode+' · '+digest[:12]})
+            result[p['profileId']]=p
+    return result
+
+def hosted():return os.environ.get('PVZH_CLOUD_PRODUCTION')=='1'
+
 def all_profiles():
+    if hosted():return list(configured_native_profiles().values())
     path=file_path()
     return list(load_file(path).values()) if path else [json.loads(v) for v in r.hgetall(KEY).values()]
 
 def get(key):
     if not isinstance(key,str) or not HEX.fullmatch(key):return None
+    if hosted():return configured_native_profiles().get(key)
     path=file_path()
     if path:return load_file(path).get(key)
     v=r.hget(KEY,key);return json.loads(v) if v else None
@@ -37,6 +55,7 @@ def get(key):
 def register(x):
     p=profile(x);old=get(p['profileId'])
     if old:return old
+    if hosted():raise ValueError("Hosted profiles are managed by card_content_gate.json; update the approved fingerprint and redeploy")
     # Caller holds the matchmaking lock. Bound operator registry size.
     if len(all_profiles())>=128:raise ValueError('Registry full (128 versions)')
     path=file_path()

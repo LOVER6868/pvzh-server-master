@@ -147,11 +147,14 @@ def guard():
     if not enabled():return error('Hybrid pilot disabled',404)
     token=os.environ.get('PVZH_HYBRID_TOKEN','')
     if request.method=='POST' and (request.content_length is None or request.content_length>16384):return error('Request too large',413)
-    if len(token)>=24 and hmac.compare_digest(request.headers.get('Authorization',''),'Bearer '+token):return None
+    import owner_auth
+    if owner_auth.hosted():
+        if owner_auth.authorized():return None
+    elif len(token)>=24 and hmac.compare_digest(request.headers.get('Authorization',''),'Bearer '+token):return None
     import anonymous_matchmaking as A
     if A.enabled():
         if request.endpoint in ('hybrid_local.status','hybrid_local.init','hybrid_local.poll','hybrid_local.send','hybrid_local.leave','hybrid_local.result') and A.scoped_hybrid(get_room(),A.bearer()):return None
-    return error('Invalid local hybrid token',403)
+    return error('Owner password or assigned match credential required' if owner_auth.hosted() else 'Invalid local hybrid token',403)
 
 @bp.after_request
 def cors(response):
@@ -216,6 +219,10 @@ def create():
     if coexist() and not target and not open_rooms_enabled():return error('Shared server rooms require a reserved Android player ID')
     if coexist() and not target and (manual or kind!='native'):return error('General hosted rooms require a verified native fingerprint')
     if type(track)!=bool or type(practice)!=bool or (track and practice):return error('Practice sessions cannot record Balance')
+    import web_crossplay as W
+    if W.auto_record_balance() and not practice:
+        if not W.balance_available():return error('Automatic Balance recording unavailable',409)
+        track=True
     setup=x.get('practiceSetup');terrain=x.get('practiceTerrain')
     if practice:
         if not target or x.get('practiceConsent') is not True:return error('Practice requires a reserved phone and explicit agreement from both players')
@@ -356,7 +363,8 @@ def approve():
         if not c or s['status']!='waiting':return error('No waiting phone',409)
         if time.time()-c['seen']>90:return error('Phone selection expired; queue again',409)
         if not c['verified'] and (not manual_allowed(s) or x.get('manualConfirm') is not True):return error('Confirm the exact same native card_data bundle is installed on both sides',409)
-        if s.get('recordBalance') and x.get('balanceConfirm') is not True:return error('Confirm both participants agreed to Balance recording',409)
+        import web_crossplay as W
+        if s.get('recordBalance') and not W.auto_record_balance() and x.get('balanceConfirm') is not True:return error('Confirm both participants agreed to Balance recording',409)
         if s.get('practice') and x.get('practiceConfirm') is not True:return error('Confirm both participants agreed to the practice setup',409)
         if state(c['pid']) or state(s['web']):return error('A participant has another match',409)
         for pid,peer,side,sd in ((s['web'],c['pid'],s['side'],json.dumps(s['selection'],separators=(',',':'))),(c['pid'],s['web'],c['side'],c['sd'])):
