@@ -25,6 +25,8 @@ def enabled():
                 and not os.environ.get('PVZH_HYBRID_REGISTRY_FILE'))
     return True
 def coexist():return os.environ.get('PVZH_HYBRID_COEXIST')=='1'
+def open_rooms_enabled(): return os.environ.get('PVZH_HYBRID_OPEN_ROOMS')=='1'
+
 def allow_unattested(): return os.environ.get('PVZH_HYBRID_ALLOW_UNATTESTED')=='1'
 def native_verified(s,reported): return s.get('identityKind','native')=='native' and reported==s['digest']
 def registry_required(): return os.environ.get('PVZH_HYBRID_REGISTRY')=='1'
@@ -51,7 +53,7 @@ def save(s):
     r.set(room_key(s['id']),json.dumps(s,separators=(',',':')),ex=TTL)
     if s.get('anonymous'):r.set('anonymous:v1:virtual:'+s['web'],'1',ex=TTL+180)
     if coexist():
-        for pid in (s['web'],s.get('targetPlayerId')):
+        for pid in (s['web'],s.get('targetPlayerId'),(s.get('candidate') or {}).get('pid')):
             if pid:r.set(persona_key(pid),s['id'],ex=TTL+180)
 
 def touch_room(s):
@@ -67,7 +69,7 @@ def touch_room(s):
         r.expire(key,TTL)
         if s.get('anonymous'):r.expire('anonymous:v1:virtual:'+s['web'],TTL+180)
         if coexist():
-            for pid in (s['web'],s.get('targetPlayerId')):
+            for pid in (s['web'],s.get('targetPlayerId'),(s.get('candidate') or {}).get('pid')):
                 if pid:
                     owner=r.get(persona_key(pid))
                     if owner in (s['id'],s['id'].encode('ascii')):r.expire(persona_key(pid),TTL+180)
@@ -82,7 +84,7 @@ def room_for_phone(pid,reported=''):
         rid=r.get(persona_key(pid))
         if isinstance(rid,bytes):rid=rid.decode('ascii')
         s=room(rid) if rid else None
-        return s if s and pid in (s['web'],s.get('targetPlayerId')) else None
+        return s if s and pid in (s['web'],s.get('targetPlayerId'),(s.get('candidate') or {}).get('pid')) else None
     rooms=all_rooms()
     assigned=[s for s in rooms if pid==s['web'] or pid==(s.get('candidate') or {}).get('pid')]
     if assigned:return assigned[0] if len(assigned)==1 else None
@@ -94,6 +96,17 @@ def room_for_phone(pid,reported=''):
         if len(matched)==1:return matched[0]
     if len(open_rooms)==1:return open_rooms[0]
     return None
+
+def open_room_for_selection(side, reported, profile_id=None):
+    if not open_rooms_enabled() or not HEX.fullmatch(reported):
+        return None
+    matches=[s for s in all_rooms()
+             if s['status']=='waiting' and not s.get('targetPlayerId') and not s.get('candidate')
+             and not s.get('manualCompatibility') and s['side']!=side
+             and (profile_id is None or s.get('profileId')==profile_id)
+             and native_verified(s,reported)]
+    return matches[0] if len(matches)==1 else None
+
 
 def log(event,**kw): print('[HYBRID] '+json.dumps({'event':event,**kw},separators=(',',':')),flush=True)
 def error(msg,status=400): return {'error':msg},status
@@ -129,9 +142,9 @@ def custom_play_allowed(s,cmd):return (cmd['type']!=0 and 'levelEntry' not in cm
 
 @bp.before_request
 def guard():
-    if not enabled():return error('Hybrid pilot disabled',404)
     if request.headers.get('Origin') not in ORIGINS:return error('Origin not allowed',403)
     if request.method=='OPTIONS':return '',204
+    if not enabled():return error('Hybrid pilot disabled',404)
     token=os.environ.get('PVZH_HYBRID_TOKEN','')
     if request.method=='POST' and (request.content_length is None or request.content_length>16384):return error('Request too large',413)
     if len(token)>=24 and hmac.compare_digest(request.headers.get('Authorization',''),'Bearer '+token):return None
@@ -200,7 +213,8 @@ def create():
     if manual and mode not in ('stock','custom'):return error('Select the matching game ruleset mode')
     target=x.get('targetPlayerId') or None;track=x.get('recordBalance',False);practice=x.get('practice',False)
     if target is not None and (not isinstance(target,str) or not ID.fullmatch(target)):return error('Invalid target player ID')
-    if coexist() and not target:return error('Shared server rooms require a reserved Android player ID')
+    if coexist() and not target and not open_rooms_enabled():return error('Shared server rooms require a reserved Android player ID')
+    if coexist() and not target and (manual or kind!='native'):return error('General hosted rooms require a verified native fingerprint')
     if type(track)!=bool or type(practice)!=bool or (track and practice):return error('Practice sessions cannot record Balance')
     setup=x.get('practiceSetup');terrain=x.get('practiceTerrain')
     if practice:
@@ -240,14 +254,19 @@ def create():
         return snapshot(s),201
 
 # Called only by native matchmaking handlers after selection/persona validation.
-def offer_phone(pid,side,sd):
+def offer_phone(pid,side,sd,allow_open=False):
     from matchmaking import LOCK_NAME,state,waiting,paired,fail,recently_seen,JOIN_TTL
     if not ID.fullmatch(pid):return fail('Invalid native test identity',403)
     with r.lock(LOCK_NAME,timeout=5,blocking_timeout=2):
-        s=room_for_phone(pid,request.headers.get('X-PvZH-Content-SHA256',''))
-        if not s:return fail('No unambiguous Android/Web room; reserve by player ID',403 if all_rooms() else 409)
+        reported=request.headers.get('X-PvZH-Content-SHA256','')
+        s=room_for_phone(pid,reported)
         from version_routes import selected
         route=selected()
+        if not s and allow_open:
+            if state(pid):return None
+            s=open_room_for_selection(side,reported,route['profileId'] if route else None)
+            if not s:return None
+        if not s:return fail('No unambiguous Android/Web room; reserve by player ID',403 if all_rooms() else 409)
         if route and s.get('profileId')!=route['profileId']:return fail('Version profile mismatch',409)
         if s.get('targetPlayerId') and pid!=s['targetPlayerId']:return fail('This room is reserved for another player',403)
         if pid==s['web'] or side==s['side']:return fail('Choose opposite faction on the test phone',409)
@@ -490,7 +509,7 @@ def leave():
             pid=(s.get('candidate') or {}).get('pid')
             if pid and state(pid).get('session')==s['id']:cleanup_session(pid)
         if coexist():
-            for pid in (s['web'],s.get('targetPlayerId')):
+            for pid in (s['web'],s.get('targetPlayerId'),(s.get('candidate') or {}).get('pid')):
                 if pid and r.get(persona_key(pid)) in (s['id'],s['id'].encode('ascii')):r.delete(persona_key(pid))
         r.delete(room_key(s['id']));index_rooms([rid for rid in room_ids() if rid!=s['id']]);log('closed',room=s['id']);return {'closed':True}
 

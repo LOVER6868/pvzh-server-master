@@ -175,6 +175,10 @@ def make_match():
     import hybrid_local
     if hybrid_local.enabled() and (not hybrid_local.coexist() or hybrid_local.room_for_phone(pid)):
         return hybrid_local.offer_phone(pid, faction, sd)
+    if hybrid_local.enabled() and hybrid_local.coexist() and hybrid_local.open_rooms_enabled():
+        response = hybrid_local.offer_phone(pid, faction, sd, allow_open=True)
+        if response is not None:
+            return response
     import anonymous_matchmaking as A
     response = A.pair_native(pid, faction, sd)
     if response is not None: return response

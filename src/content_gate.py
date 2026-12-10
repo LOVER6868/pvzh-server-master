@@ -7,6 +7,7 @@ cryptographic proof of a trustworthy client (client headers can be spoofed).
 """
 import hmac
 import json
+import os
 import re
 from pathlib import Path
 
@@ -21,7 +22,10 @@ HEX256 = re.compile(r'[a-f0-9]{64}\Z')
 def load_policy():
     with CONFIG_PATH.open(encoding='utf-8') as f:
         policy = json.load(f)
-    enabled = policy.get('enabled', True)
+    configured = os.environ.get('PVZH_CARD_CONTENT_GATE_ENABLED')
+    if configured is not None and configured not in ('0', '1'):
+        raise RuntimeError('PVZH_CARD_CONTENT_GATE_ENABLED must be 0 or 1')
+    enabled = policy.get('enabled', True) if configured is None else configured == '1'
     if type(enabled) is not bool:
         raise RuntimeError('card_content_gate.json: enabled must be true or false')
     if not enabled:
@@ -38,6 +42,9 @@ def load_policy():
 
 # Load once at worker startup (update policy => restart server).
 ENABLED, ALLOWED = load_policy()
+UNVERIFIED_CARD_DATA = os.environ.get('PVZH_UNVERIFIED_CARD_DATA', '')
+if UNVERIFIED_CARD_DATA and (not ENABLED or UNVERIFIED_CARD_DATA not in ALLOWED):
+    raise RuntimeError('Unverified pool requires an enabled content gate and an allowlisted card-data fingerprint')
 
 
 def verify_content_header():
@@ -50,6 +57,12 @@ def verify_content_header():
     from version_routes import selected
     route=selected()
     if route:
+        if ENABLED:
+            reported = request.headers.get(HEADER, '')
+            if not HEX256.fullmatch(reported):
+                return {'ty': 'MatchFailed', 'error': 'CardDataNotInstalled'}, 403
+            if route['identityKind'] != 'native' or not hmac.compare_digest(reported, route['digest']):
+                return {'ty': 'MatchFailed', 'error': 'CardDataMismatch'}, 409
         g.pvzh_content_digest = "hybrid-profile:"+route["profileId"]
         return None
     if not ENABLED:
@@ -57,6 +70,9 @@ def verify_content_header():
         g.pvzh_content_digest = 'card-data-gate-disabled'
         return None
     reported = request.headers.get(HEADER, '')
+    if not reported and UNVERIFIED_CARD_DATA:
+        g.pvzh_content_digest = 'unverified:' + UNVERIFIED_CARD_DATA
+        return None
     if not HEX256.fullmatch(reported):
         return {'ty': 'MatchFailed', 'error': 'CardDataNotInstalled'}, 403
     if not any(hmac.compare_digest(reported, valid) for valid in ALLOWED):

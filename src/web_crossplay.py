@@ -63,9 +63,9 @@ def origin_ok():
 
 @bp.before_request
 def guard():
-    if os.environ.get('PVZH_WEBPLAY_ENABLED')!='1' or os.environ.get('PVZH_CLOUD_PRODUCTION')=='1': return {'error':'Local webplay disabled'},404
     if not origin_ok(): return {'error':'Origin not allowed'},403
     if request.method=='OPTIONS': return '',204
+    if os.environ.get('PVZH_WEBPLAY_ENABLED')!='1' or os.environ.get('PVZH_CLOUD_PRODUCTION')=='1': return {'error':'Local webplay disabled'},404
     if request.method=='POST' and (request.content_length is None or request.content_length>16384): return {'error':'Request too large'},413
 
 @bp.after_request

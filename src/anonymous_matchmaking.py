@@ -100,9 +100,9 @@ def pair_web(k,t,entries):
 
 @bp.before_request
 def guard():
-    if not enabled():return {'error':'Anonymous local matchmaking disabled'},404
     if not W.origin_ok():return {'error':'Origin not allowed'},403
     if request.method=='OPTIONS':return '',204
+    if not enabled():return {'error':'Anonymous local matchmaking disabled'},404
     if request.method=='POST' and (request.content_length is None or request.content_length>16384):return {'error':'Request too large'},413
 bp.after_request(W.cors)
 @bp.errorhandler(W.Fault)

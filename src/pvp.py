@@ -1,3 +1,4 @@
+import hashlib
 """PvP initialization and message relay with bounded match lifetime."""
 import json
 import os
@@ -135,8 +136,11 @@ def init_game():
                             for data in (first, second)],
             }
             if st.get('match_type') != 'hybrid_test':
-                balance.start(session, first, second, request.headers.get('X-PvZH-Content-SHA256', ''),
-                              replay_setup=replay_setup, match_type=st.get('match_type', 'casual'))
+                admitted = g.pvzh_content_digest
+                assumed = admitted.removeprefix('unverified:') if admitted.startswith('unverified:') else None
+                ruleset = hashlib.sha256(admitted.encode()).hexdigest() if assumed else request.headers.get('X-PvZH-Content-SHA256', '')
+                balance.start(session, first, second, ruleset, replay_setup=replay_setup,
+                              match_type=st.get('match_type', 'casual'), assumed_card_data=assumed)
             else:
                 import hybrid_local
                 hs=hybrid_local.room(session)

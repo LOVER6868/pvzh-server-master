@@ -25,7 +25,7 @@ _lock = Lock()
 _log = logging.getLogger(__name__)
 
 
-def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='casual', profile=None):
+def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='casual', profile=None, assumed_card_data=None):
     if not _TOKEN:
         return
     try:
@@ -39,6 +39,8 @@ def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='ca
                 'deck': data['Deck']['main'], 'superpowers': data['Deck']['super'],
             } for data in (first, second)],
         }
+        if assumed_card_data is not None:
+            record['cardDataAttribution'] = {'fingerprint': assumed_card_data, 'kind': 'unverified-pool'}
         if profile is not None:
             record['hybridProfile'] = profile
         if replay_setup is not None:
