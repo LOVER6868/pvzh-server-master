@@ -116,3 +116,14 @@ def registry_backup():
     if not authorized():return {},404
     import hybrid_versions
     return {'schemaVersion':1,'exportedAt':time.time(),'profiles':hybrid_versions.all_profiles()},200,{'Cache-Control':'no-store'}
+
+@bp.get('/balance-connection')
+def balance_connection():
+    """Verify credentials without acknowledging, deleting, or returning match data."""
+    import balance, owner_auth, web_crossplay
+    if not balance.authorized(): return {},404,{'Cache-Control':'no-store'}
+    owner_ok=owner_auth.ack_authorized()
+    return {'schemaVersion':1,'balanceAuthenticated':True,
+            'ownerConfigured':owner_auth.configured(),'ownerAuthenticated':owner_ok,
+            'autoRecordBalance':web_crossplay.auto_record_balance(),
+            'cleanupAuthorized':owner_ok or not owner_auth.hosted()},200,{'Cache-Control':'no-store'}
