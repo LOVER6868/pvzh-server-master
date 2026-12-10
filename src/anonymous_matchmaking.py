@@ -15,6 +15,8 @@ bp = Blueprint('anonymous_matchmaking', __name__, url_prefix='/multiplayer/v1')
 PREFIX='anonymous:v1:'
 INDEX=PREFIX+'tickets'
 WAIT=90; JOIN=120; VIEW=7200; MAX_TICKETS=32; MAX_GRANTS=32
+INVITE_TTL=1800; MAX_INVITES=32
+INVITE_CODE=re.compile(r'[0-9A-F]{20}\Z')
 TOKEN=re.compile(r'[A-Za-z0-9_-]{32,256}\Z')
 MATCH=re.compile(r'(?:web-[a-f0-9]{24}|native-[a-f0-9]{32})\Z')
 VERSION=re.compile(r'(?:stock|custom|[pv]-[a-f0-9]{64})\Z')
@@ -56,6 +58,8 @@ def profile(x):
     manual=x.get('manualCompatibility',False);full=x.get('allowFullInformation',False);target=x.get('targetPlayerId')
     record=x.get('recordBalance',False);bot=x.get('bot',False)
     require(all(type(v) is bool for v in (manual,full,record,bot)),'Invalid queue flags')
+    visibility=x.get('watchVisibility','public')
+    require(isinstance(visibility,str) and visibility in ('public','invite'),'Invalid spectator visibility')
     require(not bot or opp=='native','Bot requires Android-only queue')
     record=record or W.auto_record_balance()
     require(not record or W.balance_available(),'Balance recording is unavailable',409)
@@ -83,7 +87,7 @@ def profile(x):
     else:
         require(opp=='native' or os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','Webplay disabled',503)
     require(opp=='web' or H.enabled(),'Hybrid disabled',503)
-    return {'side':side,'opponent':opp,'compat':compat,'versionId':version,'deck':deck,'name':name,'native':native,'profile':registered,'target':target,'manual':manual,'full':full,'recordBalance':record,'bot':bot,'hosted':os.environ.get('PVZH_CLOUD_PRODUCTION')=='1','status':'waiting','created':time.time()}
+    return {'side':side,'opponent':opp,'compat':compat,'versionId':version,'deck':deck,'name':name,'native':native,'profile':registered,'target':target,'manual':manual,'full':full,'watchVisibility':visibility,'recordBalance':record,'bot':bot,'hosted':os.environ.get('PVZH_CLOUD_PRODUCTION')=='1','status':'waiting','created':time.time()}
 
 def rate(kind,limit):
     # Local pilot: shared bounded counter; never trust forwarded IP headers.
@@ -108,7 +112,7 @@ def pair_web(k,t,entries):
             if not capacity_web() or (hosted and C.admission()):return False
             rid=secrets.token_hex(12);players=[t,p];tokens={v['side']:token() for v in players}
             record=W.balance_available() and (W.auto_record_balance() or all(v.get('recordBalance',False) for v in players))
-            s={'spectatorVersion':t['versionId'],'balance':record,'balanceStatus':'waiting' if record else 'disabled','startedAt':time.time(),'compat':t['compat'],'seed':str(secrets.randbits(32)),'board':W.web_board(rid),'invite':'','tokens':tokens,'decks':{v['side']:v['deck'] for v in players},'names':{v['side']:v['name'] for v in players},'actions':[],'acks':{},'fault':None,'finished':False,'anonymous':True,'hostedWeb':hosted,'anonymousFull':(not hosted or hosted_spectator()) and all(v['full'] for v in players),'lastSeen':{v['side']:time.time() for v in players}}
+            s={'spectatorVersion':t['versionId'],'balance':record,'balanceStatus':'waiting' if record else 'disabled','startedAt':time.time(),'compat':t['compat'],'seed':str(secrets.randbits(32)),'board':W.web_board(rid),'invite':'','tokens':tokens,'decks':{v['side']:v['deck'] for v in players},'names':{v['side']:v['name'] for v in players},'actions':[],'acks':{},'fault':None,'finished':False,'anonymous':True,'hostedWeb':hosted,'anonymousFull':(not hosted or hosted_spectator()) and all(v['full'] for v in players),'anonymousPublic':all(v.get('watchVisibility','public')=='public' for v in players),'lastSeen':{v['side']:time.time() for v in players}}
             with r.pipeline() as pipe:
                 write(W.PREFIX+rid,s,JOIN,pipe)
                 for key,v in ((k,t),(pk,p)):write(key,assign(v,'web-web',rid,tokens[v['side']],record),JOIN,pipe)
@@ -118,13 +122,31 @@ def pair_web(k,t,entries):
             return True
     return False
 
+def spectator_request():
+    return getattr(request,'endpoint','') in {'anonymous_matchmaking.'+x for x in ('matches','watch','watch_invite','issue_invite','revoke_invite')}
+
+def origin_ok():
+    if W.origin_ok():return True
+    if not spectator_request():return False
+    import spectator
+    return spectator.origin_ok()
+
+def cors(response):
+    if origin_ok() and request.headers.get('Origin'):
+        response.headers['Access-Control-Allow-Origin']=request.headers['Origin']
+        response.headers['Vary']='Origin'
+        response.headers['Access-Control-Allow-Methods']='GET, POST, OPTIONS'
+        response.headers['Access-Control-Allow-Headers']='Content-Type, Authorization'
+    response.headers['Cache-Control']='no-store'
+    return response
+
 @bp.before_request
 def guard():
-    if not W.origin_ok():return {'error':'Origin not allowed'},403
+    if not origin_ok():return {'error':'Origin not allowed'},403
     if request.method=='OPTIONS':return '',204
     if not enabled():return {'error':'Anonymous local matchmaking disabled'},404
     if request.method=='POST' and (request.content_length is None or request.content_length>16384):return {'error':'Request too large'},413
-bp.after_request(W.cors)
+bp.after_request(cors)
 @bp.errorhandler(W.Fault)
 def failure(e):return {'error':str(e)},e.status
 
@@ -252,7 +274,7 @@ def pair_native(pid,side,sd):
             web=str(secrets.randbelow(10**15)+10**15)
             if web==pid or M.state(web) or H.room_for_phone(web) or virtual(web):continue
             rid=secrets.token_hex(16);pt=token();now=time.time();deck=H.safe_deck({**t['deck'],'side':t['side'],'name':t['name'],'heroAssetId':n['heroAssetId']});sel=H.selection_for(web,deck)
-            s={'id':rid,'status':'paired','side':t['side'],'digest':p['digest'],'versionId':p['versionId'],'identityKind':p['identityKind'],'manualCompatibility':t['manual'],'rulesetMode':p['rulesetMode'],'web':web,'selection':sel,'candidate':{'pid':pid,'side':side,'sd':sd,'name':str(x.get('PlayerName') or 'Android')[:32],'verified':verified,'seen':now},'sendId':0,'lastSend':None,'profileId':p['profileId'],'profileLabel':p['label'],'targetPlayerId':pid,'recordBalance':bool(W.balance_available() and (W.auto_record_balance() or (t.get('recordBalance') and pid in ids('PVZH_ANONYMOUS_BALANCE_PERSONAS')))),'bot':bool(t.get('bot')),'practice':False,'practiceSetup':None,'practiceTerrain':None,'anonymous':True,'anonymousTokenHash':hashed(pt),'anonymousFull':bool(t['full'] and pid in ids('PVZH_ANONYMOUS_FULLINFO_PERSONAS')),'names':{t['side']:t['name'],side:str(x.get('PlayerName') or 'Android')[:32]}}
+            s={'id':rid,'status':'paired','side':t['side'],'digest':p['digest'],'versionId':p['versionId'],'identityKind':p['identityKind'],'manualCompatibility':t['manual'],'rulesetMode':p['rulesetMode'],'web':web,'selection':sel,'candidate':{'pid':pid,'side':side,'sd':sd,'name':str(x.get('PlayerName') or 'Android')[:32],'verified':verified,'seen':now},'sendId':0,'lastSend':None,'profileId':p['profileId'],'profileLabel':p['label'],'targetPlayerId':pid,'recordBalance':bool(W.balance_available() and (W.auto_record_balance() or (t.get('recordBalance') and pid in ids('PVZH_ANONYMOUS_BALANCE_PERSONAS')))),'bot':bool(t.get('bot')),'practice':False,'practiceSetup':None,'practiceTerrain':None,'anonymous':True,'anonymousTokenHash':hashed(pt),'anonymousFull':bool(t['full'] and pid in ids('PVZH_ANONYMOUS_FULLINFO_PERSONAS')),'anonymousPublic':t.get('watchVisibility','public')=='public' and pid in ids('PVZH_ANONYMOUS_PUBLIC_PERSONAS'),'names':{t['side']:t['name'],side:str(x.get('PlayerName') or 'Android')[:32]}}
             with r.pipeline() as pipe:
                 if old:pipe.zrem(M.queue_key(old['content'],side),pid)
                 for a,b,fac,data in ((web,pid,t['side'],json.dumps(sel,separators=(',',':'))),(pid,web,side,sd)):
@@ -283,42 +305,131 @@ def policy(mid):
         return bool(e.get('retiredFull') and time.monotonic()-e['terminalAt']<600 and e.get('retiredPhone') in ids('PVZH_ANONYMOUS_FULLINFO_PERSONAS'))
     return bool(e and e['kind']=='native-native' and set(e['participants'])<=ids('PVZH_ANONYMOUS_FULLINFO_PERSONAS'))
 
+def public_policy(mid):
+    """Public discovery is stricter than full-state consent."""
+    if not policy(mid):return False
+    import spectator
+    if mid.startswith('web-'):
+        s=read(W.PREFIX+mid[4:])
+    else:
+        s=H.room(mid[7:])
+    if s is not None:return bool(s.get('anonymousPublic',mid.startswith('web-')))
+    e=spectator._entries.get(mid) or {}
+    if e.get('kind')=='native-native':
+        return bool(e.get('participants') and set(e['participants'])<=ids('PVZH_ANONYMOUS_PUBLIC_PERSONAS'))
+    return bool(e.get('retiredPublic',mid.startswith('web-')))
+
+def grant_allowed(grant):
+    mid=grant and grant.get('matchId')
+    if not policy(mid):return False
+    if grant.get('public') and not public_policy(mid):return False
+    key=grant.get('inviteKey')
+    if key:
+        invite=read(key)
+        if not invite or invite.get('matchId')!=mid:return False
+    return True
+
 def viewer(t):
     if not enabled() or not t:return None
-    g=read(PREFIX+'view:'+hashed(t));mid=g and g.get('matchId');return mid if policy(mid) else None
+    grant=read(PREFIX+'view:'+hashed(t))
+    return grant['matchId'] if grant_allowed(grant) else None
 
 @bp.get('/capabilities')
 def capabilities():
     hosted=os.environ.get('PVZH_CLOUD_PRODUCTION')=='1'
     import spectator
-    return {'hosted':hosted,'bots':not hosted or hosted_bots(),'fullInformation':(hosted_spectator() and spectator.enabled()) if hosted else spectator.enabled(),'manualCompatibility':not hosted and H.allow_unattested(),'webQueue':W.hosted_queue_enabled() if hosted else os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','balance':W.balance_available(),'autoRecordBalance':W.auto_record_balance(),'operatorSpectator':spectator.operator_enabled()}
+    return {'hosted':hosted,'bots':not hosted or hosted_bots(),'fullInformation':(hosted_spectator() and spectator.enabled()) if hosted else spectator.enabled(),'manualCompatibility':not hosted and H.allow_unattested(),'webQueue':W.hosted_queue_enabled() if hosted else os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','balance':W.balance_available(),'autoRecordBalance':W.auto_record_balance(),'operatorSpectator':spectator.operator_enabled(),'spectatorInvites':spectator.enabled() and (not hosted or hosted_spectator())}
 
 @bp.get('/matches')
 def matches():
     import spectator
-    if not spectator.enabled():return {'matches':[]}
-    if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1' and not hosted_spectator():return {'matches':[]}
+    if not spectator.enabled() or (os.environ.get('PVZH_CLOUD_PRODUCTION')=='1' and not hosted_spectator()):return {'matches':[],'publicViewingEnabled':False}
     with lock():reap_due()
-    return {'matches':[{**v,'visibility':'authorized-full-state'} for v in spectator.directory(policy)]}
+    return {'publicViewingEnabled':True,'matches':[{**v,'visibility':'authorized-full-state'} for v in spectator.directory(public_policy)]}
+
+def check_capture(mid):
+    import spectator
+    require(spectator.enabled() and policy(mid),'Full information not authorized',403)
+    entry=spectator._entries.get(mid)
+    require(entry is not None,'Match not captured yet',404)
+    view=spectator._snapshot(entry)
+    require(view.get('status') not in ('gone','fault'),'Match history unavailable',410)
+    require(view.get('setup') is not None,'Match not captured yet',404)
+    return entry
+
+def player_access(mid,t):
+    if not t:return False
+    if mid.startswith('web-'):
+        s=read(W.PREFIX+mid[4:])
+        return bool(s and any(hmac.compare_digest(t,v) for v in s['tokens'].values()))
+    return scoped_hybrid(H.room(mid[7:]),t)
+
+def issue_grant(mid, *, public=False, invite_key=None):
+    import spectator
+    # Caller holds the broker lock; limit all active full-state viewers together.
+    active=0
+    for k in r.scan_iter(match=PREFIX+'view:*'):
+        key=M.txt(k);grant=read(key)
+        if grant_allowed(grant) and grant.get('matchId') in spectator._entries:active+=1
+        else:r.delete(key)
+    require(active<MAX_GRANTS,'Viewing grant limit',429)
+    raw=token();grant={'matchId':mid,'public':public}
+    if invite_key:grant['inviteKey']=invite_key
+    write(PREFIX+'view:'+hashed(raw),grant,INVITE_TTL if invite_key else VIEW)
+    return {'matchId':mid,'visibility':'authorized-full-state','spectatorToken':raw}
 
 @bp.post('/watch')
 def watch():
-    import spectator
-    rate('watch',60);mid=W.body().get('matchId');require(spectator.enabled() and policy(mid),'Full information not authorized',403)
-    require(mid in spectator._entries,'Match not captured yet',404)
-    require(spectator._snapshot(spectator._entries[mid]).get('status') not in ('gone','fault'),'Match history unavailable',410)
-    t=bearer()
-    if request.headers.get('Authorization'):
-        require(t,'Invalid player credential',403)
-        if mid.startswith('web-'):
-            s=read(W.PREFIX+mid[4:]);require(s and any(hmac.compare_digest(t,v) for v in s['tokens'].values()),'Invalid match player',403)
-        else:require(scoped_hybrid(H.room(mid[7:]),t),'Invalid match player',403)
+    rate('watch',60);mid=W.body().get('matchId');check_capture(mid)
+    t=bearer();public=not bool(request.headers.get('Authorization'))
+    if public:require(public_policy(mid),'Invite required or match is private',403)
+    else:require(player_access(mid,t),'Invalid match player',403)
     with lock():
-        active=0
-        for k in r.scan_iter(match=PREFIX+'view:*'):
-            key=M.txt(k);grant=read(key)
-            if grant and policy(grant.get('matchId')) and grant.get('matchId') in spectator._entries:active+=1
-            else:r.delete(key)
-        require(active<MAX_GRANTS,'Viewing grant limit',429)
-        raw=token();write(PREFIX+'view:'+hashed(raw),{'matchId':mid},VIEW)
-    return {'matchId':mid,'visibility':'authorized-full-state','spectatorToken':raw}
+        require(policy(mid) and (not public or public_policy(mid)),'Viewing permission revoked',403)
+        return issue_grant(mid,public=public)
+
+def invite_owner(mid):
+    import owner_auth
+    t=bearer()
+    require(player_access(mid,t) or owner_auth.authorized(),'Invalid match player or owner',403)
+
+def live_invites(mid):
+    import spectator
+    count=0
+    for k in r.scan_iter(match=PREFIX+'invite:*'):
+        key=M.txt(k);invite=read(key)
+        target=invite and invite.get('matchId')
+        if target==mid or not policy(target) or target not in spectator._entries:r.delete(key)
+        else:count+=1
+    return count
+
+@bp.post('/invite')
+def issue_invite():
+    rate('invite',30);mid=W.body().get('matchId');check_capture(mid);invite_owner(mid)
+    with lock():
+        require(policy(mid),'Viewing permission revoked',403)
+        require(live_invites(mid)<MAX_INVITES,'Invite limit reached',429)
+        raw=secrets.token_hex(10).upper();key=PREFIX+'invite:'+hashed(raw)
+        write(key,{'matchId':mid},INVITE_TTL)
+    return {'matchId':mid,'code':'-'.join(raw[i:i+5] for i in range(0,20,5)),'expiresIn':INVITE_TTL,'visibility':'authorized-full-state'}
+
+@bp.post('/watch-invite')
+def watch_invite():
+    rate('watch-invite',60);raw=W.body().get('code')
+    require(isinstance(raw,str) and len(raw)<=32,'Invalid or expired invite',403)
+    raw=raw.strip().upper().replace('-','')
+    require(INVITE_CODE.fullmatch(raw),'Invalid or expired invite',403)
+    key=PREFIX+'invite:'+hashed(raw)
+    with lock():
+        invite=read(key);mid=invite and invite.get('matchId')
+        require(policy(mid),'Invalid or expired invite',403)
+        check_capture(mid)
+        return issue_grant(mid,invite_key=key)
+
+@bp.post('/invite/revoke')
+def revoke_invite():
+    rate('invite',30);mid=W.body().get('matchId')
+    require(isinstance(mid,str) and MATCH.fullmatch(mid),'Invalid match ID')
+    invite_owner(mid)
+    with lock():live_invites(mid)
+    return {'revoked':True}

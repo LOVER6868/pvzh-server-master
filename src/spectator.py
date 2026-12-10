@@ -1,6 +1,7 @@
 """Local, operator-only spectator pilot. Full deterministic inputs are SECRET.
 No public endpoints, player auth, mutation, ACKs, or liveness refresh.
 Single worker bounded discovery/cache; Redis remains the command authority.
+Full-state public/invite viewing requires explicit participant authorization.
 """
 import copy
 import hmac
@@ -47,10 +48,18 @@ def enabled():
             and len(os.environ.get('PVZH_SPECTATOR_TOKEN', '')) >= 32)
 
 
+def origin_ok():
+    origin=request.headers.get('Origin')
+    # Native viewers do not send Origin. CORS is not authentication; bearer grants
+    # still apply. Explicitly configure deployed HTTPS website origins, never '*'.
+    if origin is None:return True
+    extra={x.strip() for x in os.environ.get('PVZH_SPECTATOR_WEB_ORIGINS','').split(',') if re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]+)?',x.strip())}
+    return origin in ORIGINS or origin in extra
+
 @bp.before_request
 def guard():
     if not enabled(): return {'error': 'Local spectator pilot disabled'}, 404
-    if request.headers.get('Origin') not in ORIGINS: return {'error': 'Spectator origin not allowed'}, 403
+    if not origin_ok(): return {'error': 'Spectator origin not allowed'}, 403
     if request.method == 'OPTIONS': return '', 204
     if operator_enabled():
         expected='Bearer '+os.environ['PVZH_BALANCE_TOKEN']
@@ -77,7 +86,7 @@ def guard():
 
 @bp.after_request
 def cors(response):
-    if enabled() and request.headers.get('Origin') in ORIGINS:
+    if enabled() and origin_ok() and request.headers.get('Origin'):
         response.headers['Access-Control-Allow-Origin'] = request.headers['Origin']
         response.headers['Access-Control-Allow-Headers'] = 'Authorization'
         response.headers['Access-Control-Allow-Methods'] = 'GET, OPTIONS'
@@ -114,6 +123,7 @@ def retire(match_id, room):
         entry['cache'] = view
         entry['retired'] = True
         entry['retiredFull'] = bool(room.get('anonymousFull'))
+        entry['retiredPublic'] = bool(room.get('anonymousPublic',entry['kind']=='web-web'))
         entry['retiredPhone'] = room.get('targetPlayerId')
         entry['terminalAt'] = time.monotonic()
         entry['cachedAt'] = time.monotonic()
@@ -164,7 +174,7 @@ def track_native(session, pid, opponent, content, initial, board, hybrid=None):
             identity.update(identityKind='unverified-pool',digest=content.removeprefix('unverified:'))
         elif HEX.fullmatch(content):
             identity.update(identityKind='native',digest=content,verified=True)
-            if operator_enabled():
+            if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1':
                 import content_gate as C
                 if C.ENABLED and content in C.ALLOWED:
                     identity.update(versionId='p-'+content,rulesetMode=C.HYBRID_RULESETS.get(content,'custom'))
