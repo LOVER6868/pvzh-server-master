@@ -1,2 +1,7 @@
-.venv
-.idea
+# Deny by default; Docker images need only application sources and requirements.
+**
+!requirements.txt
+!requirements.cloud-staging.txt
+!src/
+!src/*.py
+!src/card_content_gate.json

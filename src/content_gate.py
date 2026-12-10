@@ -41,6 +41,17 @@ ENABLED, ALLOWED = load_policy()
 
 
 def verify_content_header():
+    import hybrid_local
+    if hybrid_local.enabled():
+        digest=hybrid_local.content_digest()
+        if digest:
+            g.pvzh_content_digest=digest
+            return None
+    from version_routes import selected
+    route=selected()
+    if route:
+        g.pvzh_content_digest = "hybrid-profile:"+route["profileId"]
+        return None
     if not ENABLED:
         # Use one shared queue and session key for all clients while disabled.
         g.pvzh_content_digest = 'card-data-gate-disabled'

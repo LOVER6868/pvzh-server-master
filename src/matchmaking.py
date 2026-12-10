@@ -10,6 +10,7 @@ import time
 from flask import Blueprint, g, request
 from utils import get_id, it_should_be_there_soon, r
 from content_gate import verify_content_header
+import cursor_relay
 
 matchmaking = Blueprint('matchmaking', __name__, url_prefix='/matchmaking/v1')
 
@@ -31,6 +32,10 @@ def txt(v):
 
 def player_key(pid):
     return f'contentmatch:player:{pid}'
+
+
+def friendly_intent(pid):
+    return 'contentmatch:friendly-intent:' + pid
 
 
 def queue_key(content, faction):
@@ -105,7 +110,10 @@ def _remove_player(pid, st):
         # Remove from BOTH factions: also repairs leftover zset entries from v2.
         for faction in ('Plants', 'Zombies'):
             r.zrem(queue_key(content, faction), pid)
-    r.delete(player_key(pid), pid + '-sd', pid + '-seed', pid + '-update')
+    key = player_key(pid)
+    session = st.get('session')
+    play_keys = cursor_relay.recent_play_keys(key, session) if session else ()
+    r.delete(key, pid + '-sd', pid + '-seed', pid + '-update', *play_keys)
 
 
 def cleanup_session(pid):
@@ -164,6 +172,12 @@ def make_match():
     except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
         return fail(str(exc))
 
+    import hybrid_local
+    if hybrid_local.enabled() and (not hybrid_local.coexist() or hybrid_local.room_for_phone(pid)):
+        return hybrid_local.offer_phone(pid, faction, sd)
+    import anonymous_matchmaking as A
+    response = A.pair_native(pid, faction, sd)
+    if response is not None: return response
     content = g.pvzh_content_digest
     with r.lock(LOCK_NAME, timeout=5, blocking_timeout=2):
         current = state(pid)
@@ -178,7 +192,7 @@ def make_match():
             cleanup_session(pid)
             current = {}
 
-        if current.get('status') == 'matched':
+        if current.get('status') == 'matched' and current.get('match_type') != 'friendly':
             other = current.get('opponent', '')
             peer = state(other)
             if (recently_seen(current, JOIN_TTL) and
@@ -193,7 +207,7 @@ def make_match():
             # Casual again. Never return their old JoinMatch response.
             cleanup_session(pid)
 
-        r.delete(player_key(pid), pid + '-update')
+        r.delete(player_key(pid), pid + '-update', friendly_intent(pid))
         r.setex(pid + '-sd', MATCH_TTL, sd)
         r.setex(pid + '-seed', MATCH_TTL, str(secrets.randbits(60)))
 
@@ -249,6 +263,16 @@ def make_match():
 @matchmaking.route('/matchPoll', methods=['POST'])
 def match_poll():
     pid = get_id()
+    import hybrid_local
+    if hybrid_local.enabled() and (not hybrid_local.coexist() or hybrid_local.room_for_phone(pid)):
+        waiting_response=hybrid_local.phone_poll(pid)
+        if waiting_response is not None:return waiting_response
+    import anonymous_matchmaking as A
+    if A.enabled():
+        old=state(pid);sd=r.get(pid+'-sd') if pid and old.get('status')=='waiting' else None
+        if sd:
+            response=A.pair_native(pid,old['faction'],txt(sd))
+            if response is not None:return response
     with r.lock(LOCK_NAME, timeout=5, blocking_timeout=2):
         st = state(pid)
         if not st or st.get('content') != g.pvzh_content_digest:
@@ -278,7 +302,15 @@ def join_match():
     pid = get_id()
     body = request.get_json(silent=True) or {}
     other = str(body.get('gi', ''))
+    import anonymous_matchmaking as A
+    if A.virtual(pid) or (A.virtual(other) and not state(pid)):return fail('Virtual opponent requires managed match',403)
     st = state(pid)
+    if not st and r.exists(friendly_intent(pid)):
+        it_should_be_there_soon(other + '-sd')
+        with r.lock(LOCK_NAME, timeout=5, blocking_timeout=2):
+            st = state(pid)
+        if not st:
+            return fail('No reciprocal Friendly challenge', 404)
     if st:
         if (st.get('status') not in ('matched', 'playing') or
                 st.get('content') != g.pvzh_content_digest or
@@ -293,7 +325,8 @@ def join_match():
         if sd is None:
             return fail('Opponent selection data expired', 410)
         r.expire(player_key(pid), GAME_IDLE_TTL if st['status'] == 'playing' else JOIN_TTL)
-        return {'ty': 'MatchReady', 'sd': txt(sd), 'gi': other, 'or': 50}
+        ticket = cursor_relay.stock_ticket(st['session'], pid) if cursor_relay.STOCK_WIN_REPORT else other
+        return {'ty': 'MatchReady', 'sd': txt(sd), 'gi': ticket, 'or': 50}
     # Base server friend challenge support.
     sd = it_should_be_there_soon(other + '-sd')
     if not sd:
@@ -307,7 +340,13 @@ def cancel_match():
     with r.lock(LOCK_NAME, timeout=5, blocking_timeout=2):
         st = state(pid)
         if st and st.get('content') == g.pvzh_content_digest:
-            cleanup_session(pid)  # both sides of a reciprocal match, not just us
+            import hybrid_local as H
+            import anonymous_matchmaking as A
+            s=H.room(st.get('session')) if st.get('session') and A.enabled() else None
+            if s and s.get('anonymous') and s.get('targetPlayerId')==pid:A.close_native(s)
+            else:cleanup_session(pid)
+        elif r.delete(friendly_intent(pid)):
+            r.delete(pid + '-sd', pid + '-seed', pid + '-update')  # both sides of a reciprocal match, not just us
     return {}
 
 
@@ -320,14 +359,37 @@ def query_stats():
 def create_challenge():
     data = request.get_json(silent=True) or {}
     try:
-        pid, _, sd = selection(data)
+        pid, faction, sd = selection(data)
         require_persona(pid)
         other = str(data['o'])
+        if not other.isdecimal() or other == pid:
+            raise ValueError('Invalid challenge opponent')
     except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
         return fail(str(exc))
+    import anonymous_matchmaking as A
+    if A.virtual(pid) or A.virtual(other):return fail('Virtual opponent requires managed match',403)
+    content = g.pvzh_content_digest
     with r.lock(LOCK_NAME, timeout=5, blocking_timeout=2):
-        if state(pid):
+        current = state(pid)
+        if (current.get('match_type') == 'friendly' and current.get('status') == 'matched' and
+                current.get('opponent') == other and current.get('content') == content):
+            return paired(other)
+        if current:
             cleanup_session(pid)
         r.setex(pid + '-sd', MATCH_TTL, sd)
         r.setex(pid + '-seed', MATCH_TTL, str(secrets.randbits(60)))
-    return {'ty': 'JoinMatch', 'eta': 0, 'gi': other}
+        r.setex(friendly_intent(pid), JOIN_TTL, json.dumps([other, faction, content]))
+        opposite = 'Zombies' if faction == 'Plants' else 'Plants'
+        peer_intent = r.get(friendly_intent(other))
+        if (peer_intent and json.loads(peer_intent) == [pid, opposite, content] and not state(other) and
+                r.exists(other + '-sd', other + '-seed') == 2):
+            session = secrets.token_hex(16)
+            now = str(time.time())
+            with r.pipeline() as pipe:
+                for player, peer, side in ((pid, other, faction), (other, pid, opposite)):
+                    pipe.delete(player + '-update', friendly_intent(player))
+                    pipe.hset(player_key(player), mapping={'status': 'matched', 'opponent': peer,
+                        'session': session, 'content': content, 'faction': side, 'match_type': 'friendly', 'last_seen': now})
+                    pipe.expire(player_key(player), JOIN_TTL)
+                pipe.execute()
+    return paired(other)

@@ -3,11 +3,26 @@ import os
 import time
 from collections import OrderedDict
 
+from match_board import PLAYER, TERRAIN, TERRAIN_COMPONENT, BLOCK_TABLE
+
 import blackboxprotobuf
 from flask import request
-from redis import Redis
+from redis import BlockingConnectionPool, Redis
 
-r = Redis.from_url(os.environ['REDIS_URL'])
+redis_url = os.environ['REDIS_URL']
+redis_options = {}
+if os.environ.get('PVZH_CLOUD_PRODUCTION') == '1':
+    redis_options = {'socket_connect_timeout': 3, 'socket_timeout': 5, 'health_check_interval': 30}
+redis_limit = os.environ.get('PVZH_REDIS_MAX_CONNECTIONS')
+if redis_limit is None:
+    r = Redis.from_url(redis_url, **redis_options)
+else:
+    max_connections = int(redis_limit)
+    if max_connections < 1:
+        raise ValueError('PVZH_REDIS_MAX_CONNECTIONS must be positive')
+    r = Redis(connection_pool=BlockingConnectionPool.from_url(
+        redis_url, max_connections=max_connections, timeout=2, **redis_options,
+    ))
 
 def root():
     return request.root_url[:-1].replace('http:', 'https:')
@@ -515,7 +530,12 @@ rng_typedef = OrderedDict({
 mask = ~(-1 << 60)
 
 
-def make_entity_model(sd1, sd2):
+def ordered_selection_pool(selection, pool):
+    counts = selection['Deck'][pool]
+    return [int(guid) for guid, count in counts.items() for _ in range(count)]
+
+
+def make_entity_model(sd1, sd2, *, board=None):
     if sd1["Faction"] == "Zombies":
         zombie_sd = sd1
         plant_sd = sd2
@@ -559,33 +579,17 @@ def make_entity_model(sd1, sd2):
         "1": zombie_sd['HeroId'],
         "2": zombie_sd['HeroAssetId']
     }
-    zombie_main_deck = [y for x in zombie_sd['Deck']['main'] for y in
-                        [{
-                            "1": -1,
-                            "2": int(x)
-                        }] * zombie_sd['Deck']['main'][x]]
-    zombie_super_deck = [y for x in zombie_sd['Deck']['super'] for y in
-                         [{
-                             "1": -1,
-                             "2": int(x)
-                         }] * zombie_sd['Deck']['super'][x]]
+    zombie_main_deck = [{"1": -1, "2": guid} for guid in ordered_selection_pool(zombie_sd, "main")]
+    zombie_super_deck = [{"1": -1, "2": guid} for guid in ordered_selection_pool(zombie_sd, "super")]
     plant_id = plant_sd["PlayerId"]
     plant_hero = {
         "1": plant_sd['HeroId'],
         "2": plant_sd['HeroAssetId']
     }
-    plant_main_deck = [y for x in plant_sd['Deck']['main'] for y in
-                       [{
-                           "1": -1,
-                           "2": int(x)
-                       }] * plant_sd['Deck']['main'][x]]
-    plant_super_deck = [y for x in plant_sd['Deck']['super'] for y in
-                        [{
-                            "1": -1,
-                            "2": int(x)
-                        }] * plant_sd['Deck']['super'][x]]
-    max_hand = 10
-    max_health = 20
+    plant_main_deck = [{"1": -1, "2": guid} for guid in ordered_selection_pool(plant_sd, "main")]
+    plant_super_deck = [{"1": -1, "2": guid} for guid in ordered_selection_pool(plant_sd, "super")]
+    zcfg = board["settings"]["Zombies"] if board else PLAYER
+    pcfg = board["settings"]["Plants"] if board else PLAYER
     model_json = {
         "1": [
             {
@@ -598,7 +602,7 @@ def make_entity_model(sd1, sd2):
                         "68": {
                             "2": {
                                 "1": {
-                                    "1": max_health  # initial health?
+                                    "1": zcfg["life"]  # initial health?
                                 },
                                 "2": 0
                             }
@@ -632,27 +636,18 @@ def make_entity_model(sd1, sd2):
                     {
                         "32": {
                             "1": {
-                                "1": 1
+                                "1": zcfg["resource"]
                             },
                             "2": 0
                         }
                     }, {
                         "33": {  # block meter chances
                             "1": {
-                                "1": [{
-                                    "1": 0,
-                                    "2": 10
-                                }, {
-                                    "1": 100,
-                                    "2": 20
-                                }, {
-                                    "1": 0,
-                                    "2": 30
-                                }]
+                                "1": [{"1": w, "2": a} for w, a in BLOCK_TABLE]
                             },
-                            "2": 2147483647,  # SuperBlockHealthThreshold?
-                            "3": 0,
-                            "4": 80  # block meter max
+                            "2": PLAYER["blockThreshold"],  # SuperBlockHealthThreshold?
+                            "3": zcfg["startMeter"],
+                            "4": PLAYER["meterMax"]  # block meter max
                         }
                     }, {
                         "55": {}
@@ -701,7 +696,7 @@ def make_entity_model(sd1, sd2):
             }, {
                 "1": [{
                     "20": {
-                        "1": max_hand  # max hand size?
+                        "1": zcfg["maxHand"]  # max hand size?
                     }
                 }, {
                     "37": {
@@ -709,9 +704,9 @@ def make_entity_model(sd1, sd2):
                     }
                 }, {
                     "16": {
-                        "1": 4,  # initial cards?
-                        "2": 1,  # initial superpowers?
-                        "3": 1  # cards per turn?
+                        "1": zcfg["hand"],  # initial cards?
+                        "2": zcfg["powers"],  # initial superpowers?
+                        "3": zcfg["drawPerTurn"]  # cards per turn?
                     }
                 }, {
                     "29": {
@@ -742,7 +737,7 @@ def make_entity_model(sd1, sd2):
                     "68": {
                         "2": {
                             "1": {
-                                "1": max_health
+                                "1": pcfg["life"]
                             },
                             "2": 0
                         }
@@ -776,27 +771,18 @@ def make_entity_model(sd1, sd2):
                     {
                         "32": {
                             "1": {
-                                "1": 1
+                                "1": pcfg["resource"]
                             },
                             "2": 0
                         }
                     }, {
                         "33": {
                             "1": {
-                                "1": [{
-                                    "1": 0,
-                                    "2": 10
-                                }, {
-                                    "1": 100,
-                                    "2": 20
-                                }, {
-                                    "1": 0,
-                                    "2": 30
-                                }]
+                                "1": [{"1": w, "2": a} for w, a in BLOCK_TABLE]
                             },
-                            "2": 2147483647,
-                            "3": 0,
-                            "4": 80
+                            "2": PLAYER["blockThreshold"],
+                            "3": pcfg["startMeter"],
+                            "4": PLAYER["meterMax"]
                         }
                     }, {
                         "55": {}
@@ -846,7 +832,7 @@ def make_entity_model(sd1, sd2):
             {
                 "1": [{
                     "20": {
-                        "1": max_hand
+                        "1": pcfg["maxHand"]
                     }
                 }, {
                     "37": {
@@ -854,9 +840,9 @@ def make_entity_model(sd1, sd2):
                     }
                 }, {
                     "16": {
-                        "1": 4,
-                        "2": 1,
-                        "3": 1
+                        "1": pcfg["hand"],
+                        "2": pcfg["powers"],
+                        "3": pcfg["drawPerTurn"]
                     }
                 }, {
                     "29": {
@@ -885,71 +871,8 @@ def make_entity_model(sd1, sd2):
                 "2": 10
             },
 
-            {
-                "1": [{
-                    "3": {
-                        "2": 0,
-                        "3": -1
-                    }
-                }, {
-                    "1": {
-                        "13": {}
-                    }
-                }],
-                "2": 11
-            },
-            {
-                "1": [{
-                    "3": {
-                        "2": 1,
-                        "3": -1
-                    }
-                }, {
-                    "1": {
-                        "12": {}
-                    }
-                }],
-                "2": 12
-            },
-            {
-                "1": [{
-                    "3": {
-                        "2": 2,
-                        "3": -1
-                    }
-                }, {
-                    "1": {
-                        "12": {}
-                    }
-                }],
-                "2": 13
-            },
-            {
-                "1": [{
-                    "3": {
-                        "2": 3,
-                        "3": -1
-                    }
-                }, {
-                    "1": {
-                        "12": {}
-                    }
-                }],
-                "2": 14
-            },
-            {
-                "1": [{
-                    "3": {
-                        "2": 4,
-                        "3": -1
-                    }
-                }, {
-                    "1": {
-                        "4": {}
-                    }
-                }],
-                "2": 15
-            }],
+            *[{"1": [{"3": {"2": i, "3": -1}}, {"1": {TERRAIN_COMPONENT[terrain]: {}}}], "2": 11 + i}
+              for i, terrain in enumerate(board["terrain"] if board else TERRAIN)]],
         "2": 16
     }
     return base64.b64encode(blackboxprotobuf.encode_message(model_json, entity_model_typedef)).decode()

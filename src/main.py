@@ -4,15 +4,29 @@ from matchmaking import matchmaking
 from persistence import persistence
 from persistence import persistence2
 from pvp import pvp
+from web_crossplay import bp as web_crossplay
+import hybrid_local
 from seasons import seasons
 from utils import root
 
 app = Flask(__name__)
+from version_routes import NativeVersionRoutes, bind_request
+app.wsgi_app = NativeVersionRoutes(app.wsgi_app)
+app.before_request(bind_request)
 app.register_blueprint(matchmaking)
 app.register_blueprint(persistence)
 app.register_blueprint(persistence2)
 app.register_blueprint(pvp)
+app.register_blueprint(web_crossplay)
+app.register_blueprint(hybrid_local.bp)
+app.before_request(hybrid_local.native_guard)
 app.register_blueprint(seasons)
+from cloud_resources import bp as cloud_resources
+app.register_blueprint(cloud_resources)
+from spectator import bp as spectator_bp
+app.register_blueprint(spectator_bp)
+from anonymous_matchmaking import bp as anonymous_bp
+app.register_blueprint(anonymous_bp)
 
 
 @app.route('/l/plantsvszombiesheroes-android-live.json', methods=['GET'])
@@ -53,7 +67,7 @@ def load():
     "DraperCheat_ZWinsSinceSessionStart": "",
     "DraperCheat_uuid": "",
     "DraperServerProd": "draper-pvzhprd.awspopcap.com",
-    "EnableSwrve": true,
+    "EnableSwrve": false,
     "InitialEloKValue": 125,
     "InitialEloKValue_Hi": 150,
     "InitialEloKValue_Lo": 100,
@@ -88,10 +102,10 @@ def load():
               "QuestsGamesAwayThreshold": 2,
               "QuestsWithNotes": "F_UnlockZombieHQ;F_UnlockPlantHero3;F_UnlockZombieHero2",
               "RefreshTimeLimit": 5,
-              "SwrveApiKeyDev": "Pge8Oqxm0gNyZA4Tdodn",
-              "SwrveApiKeyLoadTest": 2327,
-              "SwrveApiKeyProd": "LmNlV6PosMdtv9HcAJQF",
-              "SwrveApiKeyStage": "LmNlV6PosMdtv9HcAJQF",
+              "SwrveApiKeyDev": "",
+              "SwrveApiKeyLoadTest": "",
+              "SwrveApiKeyProd": "",
+              "SwrveApiKeyStage": "",
               "SwrveGameIdDev": 2327,
               "SwrveGameIdProd": 2342,
               "SwrveGameIdStage": 2342,
@@ -355,6 +369,11 @@ def load():
           }
           """
     return json.loads(payload)
+
+
+@app.get('/healthz')
+def health():
+    return {'status': 'ok'}
 
 
 @app.route('/', methods=['GET'])
