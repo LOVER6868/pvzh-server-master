@@ -53,6 +53,7 @@ def pair(*, defer_peer_validation=False):
                 peer.get('content') != st['content'] or
                 peer.get('status') not in ('matched', 'playing')):
             return pid, None, None, True
+    g.pvzh_recorder_faction = st.get('faction')
     return pid, other, st['session'], True
 
 
@@ -81,6 +82,13 @@ redis.call('EXPIRE', KEYS[2], ARGV[4])
 redis.call('EXPIRE', KEYS[3], ARGV[4])
 return 1
 ''')
+
+
+def observe_recorder(session, faction=None):
+    # No new identity/authentication rules. Internal hybrid Web calls are
+    # identified by the existing server-side flag, never a client header.
+    balance.observe_recorder(session, faction or getattr(g, 'pvzh_recorder_faction', None),
+                             web=bool(getattr(g, 'pvzh_hybrid_web', False)))
 
 
 def touch_caller(pid, session, min_interval=0):
@@ -150,8 +158,10 @@ def init_game():
                     profile['fingerprintVerified']=bool(hs['candidate']['verified'])
                     profile['bot']=bool(hs.get('bot'));profile['anonymous']=bool(hs.get('anonymous'))
                     balance.start(session,first,second,hs['profileId'] or hs['digest'],replay_setup=replay_setup,match_type='hybrid_test',profile=profile)
+                    balance.observe_recorder(session, hs.get('side'), web=True)
                     hs['balanceStarted']=True;hybrid_local.save(hs)
                 hybrid_local.log('native_init',room=session,side=st['faction'],seed=str(rng_seed & mask))
+            observe_recorder(session,st.get('faction'))
         touch_caller(pid, session)
     payload = {'entityModel': entity, 'rngSeedData': make_rng(rng_seed),
                'ec': 'CgQgACgA', 'sc': '', 'tec': '', 'cec': 'EAE=',
@@ -222,6 +232,7 @@ def pvp_send_update():
         if code == -3:
             return failure('Play ID was already used for a different update', 409)
         touch_caller(pid, session, min_interval=15)
+        observe_recorder(session)
         if code == 1 and state(pid).get('match_type') == 'hybrid_test':
             import hybrid_local
             hybrid_local.log('accepted_play',room=session,side=state(pid).get('faction'),playId=body.get('playId'),p=body.get('p'))
@@ -237,6 +248,7 @@ def pvp_send_update():
     r.expire(queue, MATCH_TTL)
     if managed_match:
         touch_caller(pid, session)
+        observe_recorder(session)
         record_concession(pid, session, body)
     return capture_response({'ty': 'PlayResponse', 'p': 'Play'}, session if managed_match else None)
 
@@ -267,6 +279,7 @@ def pvp_poll():
             return failure('Match ended while polling', 403)
         if code == -2:
             return failure('Cursor does not match current delivery', 409)
+        observe_recorder(session)
         return {'m': [txt(result[1])] if code else [],
                 'l': last + code, 'ty': 'PvpMessages'}
     if not managed_match:
@@ -277,6 +290,7 @@ def pvp_poll():
         # Important: polling one player's game cannot extend an absent
         # opponent's Redis session forever (the v2 ghost-match bug).
         touch_caller(pid, session)
+        observe_recorder(session)
     return {'m': [txt(update[1])] if update else [],
             'l': last + 1 if update else last,
             'ty': 'PvpMessages'}
@@ -308,6 +322,7 @@ def stock_win_game(ticket):
     # The winner reports first on some clients. Do not remove the last queued
     # move or the opponent's session while that final move is still in flight.
     # A quiet peer can still lose normally during a long final combat.
+    observe_recorder(session, faction)
     finish_balance(session, reason='client_win', winner=faction,
                    conceded_by=cursor_relay.accepted_concession(session) if cursor_relay.ENABLED else None)
     return {}
@@ -335,6 +350,7 @@ def complete_game():
                             spectator.retire('native-'+hs['id'],hs)
                         except Exception:
                             pass
+            observe_recorder(st.get('session'),st.get('faction'))
             cleanup_session(pid)  # remove BOTH sides atomically
             completed_session = st.get('session')
     if completed_session:

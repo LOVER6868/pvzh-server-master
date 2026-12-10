@@ -10,6 +10,7 @@ import unicodedata
 from flask import Blueprint, request
 from utils import r
 from match_board import web_board, ruleset_board
+import match_recorder_report as recorder
 
 bp = Blueprint('web_crossplay', __name__, url_prefix='/webplay/v1')
 SIDES = ('Plants', 'Zombies')
@@ -128,6 +129,9 @@ def web_record(room,s,val):
     record['webReplayComplete']=True
     if len(canonical(record).encode())>56*1024:
         record.pop('webReplay');record['webReplayComplete']=False
+    if recorder.enabled():
+        record['matchRecorder']=recorder.metadata(web=True)
+        recorder.fit(record,56*1024)
     return record
 
 def publish_balance(key,s):

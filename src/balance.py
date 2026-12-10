@@ -9,6 +9,7 @@ from collections import OrderedDict
 from threading import Lock
 
 from flask import request
+import match_recorder_report as recorder
 
 _TOKEN = os.environ.get('PVZH_BALANCE_TOKEN', '')
 _outbox = None
@@ -49,6 +50,8 @@ def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='ca
                 record.pop('replaySetup')
         if len(json.dumps(record, separators=(',', ':')).encode()) > _MAX_BYTES:
             return
+        if recorder.enabled():
+            record['matchRecorder'] = recorder.metadata()
         with _lock:
             if match_id not in _active and match_id not in _completed:
                 _active[match_id] = record
@@ -56,6 +59,26 @@ def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='ca
                     _active.popitem(last=False)
     except Exception:
         _log.exception('Could not stage Casual balance summary')
+
+
+def observe_recorder(match_id, faction, *, web=False):
+    """Called only after existing match/participant validation. Best effort."""
+    if not _TOKEN or not recorder.enabled() or not match_id or faction not in recorder.SIDES:
+        return
+    value = None if web else request.headers.get(recorder.HEADER)
+    if not web and not value:
+        return
+    try:
+        with _lock:
+            record = _active.get(match_id)
+            if record is None or time.time()-record['startedAt'] > _ACTIVE_TTL:
+                return
+            meta = record.get('matchRecorder')
+            if meta is not None:
+                recorder.merge(meta, faction, value, web=web)
+    except Exception:
+        # An optional observation may never break a gameplay request.
+        _log.debug('Could not update MatchRecorder observation')
 
 
 def finish(match_id, reason='client_completion', winner=None, conceded_by=None, commands=None):
@@ -84,6 +107,7 @@ def finish(match_id, reason='client_completion', winner=None, conceded_by=None, 
                     return
                 _completed[match_id] = record
                 return
+        recorder.fit(record,getattr(_outbox,'MAX_BYTES',56*1024))
         _outbox.enqueue(record)
     except Exception:
         _log.exception('Could not finalize Casual balance summary')
