@@ -174,6 +174,9 @@ def init_game():
         except Exception:
             # Observability must never prevent the match from starting.
             pass
+    # Optional, non-authorizing link for MatchRecorder. Actual game RNG remains unchanged.
+    if managed_match and session and request.headers.get('X-PvZH-MatchRecorder') and os.environ.get('PVZH_MATCH_RECORDER_REPORTS','1') != '0':
+        payload['pvzhRecorderLink'] = session + ':' + str(rng_seed & mask)
     return capture_response(payload, session if managed_match else None)
 
 
