@@ -69,11 +69,14 @@ def profile(x):
         require(p['identityKind']!='catalog' or compat['catalog']==p['digest'],'Catalog profile mismatch',409)
     else:require(not manual and target is None,'Invalid Web-only options');native=None
     if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1':
-        require(opp!='web' and not manual and not bot and not full,'Hosted queue only supports verified Android opponents',403)
-        opp='native'
-    require(opp=='native' or os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','Webplay disabled',503)
+        require(not manual and not bot and not full,'Hosted queue does not allow manual compatibility, bots or full-state viewing',403)
+        if not W.hosted_queue_enabled():
+            require(opp!='web','Hosted Web queue disabled',503)
+            opp='native'
+    else:
+        require(opp=='native' or os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','Webplay disabled',503)
     require(opp=='web' or H.enabled(),'Hybrid disabled',503)
-    return {'side':side,'opponent':opp,'compat':compat,'versionId':version,'deck':deck,'name':name,'native':native,'profile':registered,'target':target,'manual':manual,'full':full,'recordBalance':record,'bot':bot,'status':'waiting','created':time.time()}
+    return {'side':side,'opponent':opp,'compat':compat,'versionId':version,'deck':deck,'name':name,'native':native,'profile':registered,'target':target,'manual':manual,'full':full,'recordBalance':record,'bot':bot,'hosted':os.environ.get('PVZH_CLOUD_PRODUCTION')=='1','status':'waiting','created':time.time()}
 
 def rate(kind,limit):
     # Local pilot: shared bounded counter; never trust forwarded IP headers.
@@ -89,13 +92,16 @@ def assign(t,kind,rid,pt,record=False):
 
 def pair_web(k,t,entries):
     if t['opponent']=='native':return False
+    hosted=os.environ.get('PVZH_CLOUD_PRODUCTION')=='1'
+    if hosted and not W.hosted_queue_enabled():return False
     for pk,p in entries:
         if pk==k or p['status']!='waiting' or p['opponent']=='native' or t['side']==p['side'] or t['compat']!=p['compat'] or t['versionId']!=p['versionId']:continue
+        if hosted and any(v.get('manual') or v.get('bot') or v.get('full') or not v.get('hosted') for v in (t,p)):continue
         with r.lock(W.PREFIX+'create-lock',timeout=10,blocking_timeout=2):
-            if not capacity_web():return False
+            if not capacity_web() or (hosted and C.admission()):return False
             rid=secrets.token_hex(12);players=[t,p];tokens={v['side']:token() for v in players}
             record=W.balance_available() and all(v.get('recordBalance',False) for v in players)
-            s={'spectatorVersion':t['versionId'],'balance':record,'balanceStatus':'waiting' if record else 'disabled','startedAt':time.time(),'compat':t['compat'],'seed':str(secrets.randbits(32)),'board':W.web_board(),'invite':'','tokens':tokens,'decks':{v['side']:v['deck'] for v in players},'names':{v['side']:v['name'] for v in players},'actions':[],'acks':{},'fault':None,'finished':False,'anonymous':True,'anonymousFull':all(v['full'] for v in players),'lastSeen':{v['side']:time.time() for v in players}}
+            s={'spectatorVersion':t['versionId'],'balance':record,'balanceStatus':'waiting' if record else 'disabled','startedAt':time.time(),'compat':t['compat'],'seed':str(secrets.randbits(32)),'board':W.web_board(),'invite':'','tokens':tokens,'decks':{v['side']:v['deck'] for v in players},'names':{v['side']:v['name'] for v in players},'actions':[],'acks':{},'fault':None,'finished':False,'anonymous':True,'hostedWeb':hosted,'anonymousFull':not hosted and all(v['full'] for v in players),'lastSeen':{v['side']:time.time() for v in players}}
             with r.pipeline() as pipe:
                 write(W.PREFIX+rid,s,JOIN,pipe)
                 for key,v in ((k,t),(pk,p)):write(key,assign(v,'web-web',rid,tokens[v['side']],record),JOIN,pipe)
@@ -230,6 +236,7 @@ def pair_native(pid,side,sd):
         if len(rooms)>=cap or r.get(H.KEY) or C.admission():return None
         for k,t in tickets():
             if t['status']!='waiting' or t['opponent']=='web' or t['side']==side or t['target'] not in (None,pid):continue
+            if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1' and (not t.get('hosted') or t.get('manual') or t.get('bot') or t.get('full')):continue
             p=t['profile'];n=t['native']
             if not p or V.get(p['profileId'])!=p or route and route['profileId']!=p['profileId']:continue
             verified=p['identityKind']=='native' and reported==p['digest']

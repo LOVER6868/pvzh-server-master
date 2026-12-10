@@ -61,11 +61,23 @@ def action(x, side):
 def origin_ok():
     return request.headers.get('Origin') in os.environ.get('PVZH_WEBPLAY_ORIGINS','http://127.0.0.1:8765,http://localhost:8765').split(',')
 
+def hosted_queue_enabled():
+    return (os.environ.get('PVZH_CLOUD_PRODUCTION')=='1' and
+            os.environ.get('PVZH_HOSTED_WEB_QUEUE')=='1' and
+            os.environ.get('PVZH_WEBPLAY_ENABLED')!='1')
+
+# Production permits only token-scoped gameplay of broker-created rooms.
+HOSTED_ROOM_ENDPOINTS = {'web_crossplay.'+name for name in ('poll','ack','submit','fault','leave')}
+
 @bp.before_request
 def guard():
     if not origin_ok(): return {'error':'Origin not allowed'},403
     if request.method=='OPTIONS': return '',204
-    if os.environ.get('PVZH_WEBPLAY_ENABLED')!='1' or os.environ.get('PVZH_CLOUD_PRODUCTION')=='1': return {'error':'Local webplay disabled'},404
+    if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1':
+        if not hosted_queue_enabled() or getattr(request,'endpoint',None) not in HOSTED_ROOM_ENDPOINTS:
+            return {'error':'Hosted Web queue room access only; direct rooms disabled'},404
+    elif os.environ.get('PVZH_WEBPLAY_ENABLED')!='1':
+        return {'error':'Local webplay disabled'},404
     if request.method=='POST' and (request.content_length is None or request.content_length>16384): return {'error':'Request too large'},413
 
 @bp.after_request
@@ -156,6 +168,9 @@ def with_room(room, callback):
     with r.lock(key+':lock',timeout=10,blocking_timeout=2):
         raw=r.get(key); require(raw is not None,'Room missing or expired',404)
         s=json.loads(raw)
+        if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1':
+            require(s.get('anonymous') and s.get('hostedWeb') is True,'Hosted Web room unavailable',404)
+            auth(s)  # even terminal rooms require the assigned player credential
         if s.get('anonymous') and not s.get('finished'):
             side=auth(s);now=time.time()
             if not all(now-v<180 for v in s['lastSeen'].values()):
