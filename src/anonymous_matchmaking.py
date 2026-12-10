@@ -20,7 +20,11 @@ MATCH=re.compile(r'(?:web-[a-f0-9]{24}|native-[a-f0-9]{32})\Z')
 VERSION=re.compile(r'(?:stock|custom|[pv]-[a-f0-9]{64})\Z')
 
 def enabled():
-    return os.environ.get('PVZH_ANONYMOUS_LOCAL')=='1' and os.environ.get('PVZH_CLOUD_PRODUCTION')!='1' and H.coexist() and os.environ.get('PVZH_CURSOR_RELAY')=='1'
+    if not H.coexist() or os.environ.get('PVZH_CURSOR_RELAY')!='1':
+        return False
+    if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1':
+        return os.environ.get('PVZH_HOSTED_NATIVE_QUEUE')=='1' and H.enabled() and C.enabled() and not C.production_issues()
+    return os.environ.get('PVZH_ANONYMOUS_LOCAL')=='1'
 def ids(name):return {x.strip() for x in os.environ.get(name,'').split(',') if H.ID.fullmatch(x.strip())}
 def token():return secrets.token_urlsafe(32)
 def hashed(t):return hashlib.sha256(t.encode('ascii')).hexdigest()
@@ -64,6 +68,9 @@ def profile(x):
         require(version is None or version==p['versionId'],'Version mismatch',409)
         require(p['identityKind']!='catalog' or compat['catalog']==p['digest'],'Catalog profile mismatch',409)
     else:require(not manual and target is None,'Invalid Web-only options');native=None
+    if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1':
+        require(opp!='web' and not manual and not bot and not full,'Hosted queue only supports verified Android opponents',403)
+        opp='native'
     require(opp=='native' or os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','Webplay disabled',503)
     require(opp=='web' or H.enabled(),'Hybrid disabled',503)
     return {'side':side,'opponent':opp,'compat':compat,'versionId':version,'deck':deck,'name':name,'native':native,'profile':registered,'target':target,'manual':manual,'full':full,'recordBalance':record,'bot':bot,'status':'waiting','created':time.time()}

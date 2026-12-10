@@ -43,7 +43,7 @@ def guard():
     expected = 'Bearer ' + os.environ['PVZH_SPECTATOR_TOKEN']
     supplied = request.headers.get('Authorization', '')
     if hmac.compare_digest(expected.encode(), supplied.encode()):return None
-    if os.environ.get('PVZH_ANONYMOUS_LOCAL')=='1':
+    if os.environ.get('PVZH_ANONYMOUS_LOCAL')=='1' or os.environ.get('PVZH_HOSTED_NATIVE_QUEUE')=='1':
         import anonymous_matchmaking as A
         t=A.bearer()
         mid=A.viewer(t)
@@ -135,8 +135,10 @@ def track_native(session, pid, opponent, content, initial, board, hybrid=None):
             import hybrid_versions
             profile = hybrid_versions.get(content.split(':',1)[1])
             if profile: identity.update(profile)  # registered profile, not attestation
+        elif content.startswith('unverified:') and HEX.fullmatch(content.removeprefix('unverified:')):
+            identity.update(identityKind='unverified-pool',digest=content.removeprefix('unverified:'))
         elif HEX.fullmatch(content):
-            identity.update(identityKind='native',digest=content)
+            identity.update(identityKind='native',digest=content,verified=True)
     setup = {'initial':{k:initial[k] for k in ('entityModel','rngSeedData')},'board':board,'identity':identity}
     if len(json.dumps(setup,separators=(',',':')).encode()) > MAX_SETUP: return
     # Do not claim a complete stream if a command arrived before tracking.
@@ -221,7 +223,7 @@ def directory(allowed=None):
     return rows
 
 def scoped_match():
-    if os.environ.get('PVZH_ANONYMOUS_LOCAL')!='1':return None
+    if all(os.environ.get(k)!='1' for k in ('PVZH_ANONYMOUS_LOCAL','PVZH_HOSTED_NATIVE_QUEUE')):return None
     from flask import g
     return getattr(g,'pvzh_spectator_match',None)
 

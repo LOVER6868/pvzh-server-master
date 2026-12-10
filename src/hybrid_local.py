@@ -148,8 +148,8 @@ def guard():
     token=os.environ.get('PVZH_HYBRID_TOKEN','')
     if request.method=='POST' and (request.content_length is None or request.content_length>16384):return error('Request too large',413)
     if len(token)>=24 and hmac.compare_digest(request.headers.get('Authorization',''),'Bearer '+token):return None
-    if os.environ.get('PVZH_ANONYMOUS_LOCAL')=='1':
-        import anonymous_matchmaking as A
+    import anonymous_matchmaking as A
+    if A.enabled():
         if request.endpoint in ('hybrid_local.status','hybrid_local.init','hybrid_local.poll','hybrid_local.send','hybrid_local.leave','hybrid_local.result') and A.scoped_hybrid(get_room(),A.bearer()):return None
     return error('Invalid local hybrid token',403)
 
