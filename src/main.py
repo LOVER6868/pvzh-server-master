@@ -1,5 +1,7 @@
 from flask import Flask, request, redirect
 import json
+import os
+from urllib.parse import urlsplit
 from matchmaking import matchmaking
 from persistence import persistence
 from persistence import persistence2
@@ -368,7 +370,14 @@ def load():
             }
           }
           """
-    return json.loads(payload)
+    settings = json.loads(payload)
+    mirror = os.environ.get('PVZH_ASSET_BUNDLES_ENDPOINT', '').strip()
+    if mirror:
+        url = urlsplit(mirror)
+        if url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment or '\\' in mirror or any(c.isspace() for c in mirror):
+            return {'error': 'Invalid Android asset mirror configuration'}, 503
+        settings['Properties']['AssetBundlesEndpointProd'] = mirror.rstrip('/')
+    return settings
 
 
 @app.get('/healthz')

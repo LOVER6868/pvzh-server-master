@@ -9,7 +9,7 @@ import time
 import unicodedata
 from flask import Blueprint, request
 from utils import r
-from match_board import web_board
+from match_board import web_board, ruleset_board
 
 bp = Blueprint('web_crossplay', __name__, url_prefix='/webplay/v1')
 SIDES = ('Plants', 'Zombies')
@@ -111,7 +111,7 @@ def balance_available():
 def canonical(x): return json.dumps(x, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
 
 def web_record(room,s,val):
-    ruleset=hashlib.sha256(canonical({'source':'server_webplay','compat':s['compat'],'board':s['board']}).encode()).hexdigest()
+    ruleset=hashlib.sha256(canonical({'source':'server_webplay','compat':s['compat'],'board':ruleset_board(s['board'])}).encode()).hexdigest()
     record={'schemaVersion':1,'matchId':hashlib.sha256(('webplay:v1:'+room).encode()).hexdigest()[:32],
             'source':'server_webplay','matchType':'web_test','rulesetId':ruleset,'startedAt':s['startedAt'],
             'finishedAt':s['finishedAt'],'winner':val['winner'],'winnerConfidence':'matched_web_clients',
@@ -197,7 +197,7 @@ def create():
     opt=x.get('balance',False); require(type(opt) is bool,'Invalid Balance option'); opt=opt or auto_record_balance(); require(not opt or balance_available(),'Web Balance requires the local durable Balance service',409)
     version=x.get('versionId')
     if version is not None and (not isinstance(version,str) or not re.fullmatch(r'(?:stock|custom|[pv]-[0-9a-f]{64})',version)):version=None
-    s={'spectatorVersion':version,'balance':opt,'balanceStatus':'waiting' if opt else 'disabled','startedAt':time.time(),'compat':comp,'seed':str(secrets.randbits(32)),'board':web_board(),'invite':invite,'tokens':{side:token},'decks':{side:profile},'names':{side:display_name(x.get('name'),side)},'actions':[],'acks':{},'fault':None,'finished':False}
+    s={'spectatorVersion':version,'balance':opt,'balanceStatus':'waiting' if opt else 'disabled','startedAt':time.time(),'compat':comp,'seed':str(secrets.randbits(32)),'board':web_board(room),'invite':invite,'tokens':{side:token},'decks':{side:profile},'names':{side:display_name(x.get('name'),side)},'actions':[],'acks':{},'fault':None,'finished':False}
     with r.lock(PREFIX+'create-lock',timeout=10,blocking_timeout=2):
         import cloud_resources
         cap=cloud_resources.config()['webRooms'] if cloud_resources.enabled() else 16

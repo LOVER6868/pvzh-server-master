@@ -108,7 +108,7 @@ def pair_web(k,t,entries):
             if not capacity_web() or (hosted and C.admission()):return False
             rid=secrets.token_hex(12);players=[t,p];tokens={v['side']:token() for v in players}
             record=W.balance_available() and (W.auto_record_balance() or all(v.get('recordBalance',False) for v in players))
-            s={'spectatorVersion':t['versionId'],'balance':record,'balanceStatus':'waiting' if record else 'disabled','startedAt':time.time(),'compat':t['compat'],'seed':str(secrets.randbits(32)),'board':W.web_board(),'invite':'','tokens':tokens,'decks':{v['side']:v['deck'] for v in players},'names':{v['side']:v['name'] for v in players},'actions':[],'acks':{},'fault':None,'finished':False,'anonymous':True,'hostedWeb':hosted,'anonymousFull':(not hosted or hosted_spectator()) and all(v['full'] for v in players),'lastSeen':{v['side']:time.time() for v in players}}
+            s={'spectatorVersion':t['versionId'],'balance':record,'balanceStatus':'waiting' if record else 'disabled','startedAt':time.time(),'compat':t['compat'],'seed':str(secrets.randbits(32)),'board':W.web_board(rid),'invite':'','tokens':tokens,'decks':{v['side']:v['deck'] for v in players},'names':{v['side']:v['name'] for v in players},'actions':[],'acks':{},'fault':None,'finished':False,'anonymous':True,'hostedWeb':hosted,'anonymousFull':(not hosted or hosted_spectator()) and all(v['full'] for v in players),'lastSeen':{v['side']:time.time() for v in players}}
             with r.pipeline() as pipe:
                 write(W.PREFIX+rid,s,JOIN,pipe)
                 for key,v in ((k,t),(pk,p)):write(key,assign(v,'web-web',rid,tokens[v['side']],record),JOIN,pipe)

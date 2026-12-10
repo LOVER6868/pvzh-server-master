@@ -177,7 +177,7 @@ def selection_for(pid,profile):
     return {'PlayerId':pid,'DeckId':'hybrid-local','HeroId':hero,'HeroAssetId':asset,'HeroLevel':-1,'Faction':side,'PlayerName':name,'RankLastSeason':50,'CanMulligan':True,'TrackingSamplingKey':0,'IsTracked':False,'Deck':{'main':dict(Counter(map(str,cards))),'super':dict(Counter(map(str,powers)))}}
 
 def board_for(s):
-    b=web_board()
+    b=web_board(s['id'] if s and not s.get('practice') else None)
     if s and s.get('practice'):
         for side in ('Plants','Zombies'):
             b['settings'][side].update(s['practiceSetup'][side])
