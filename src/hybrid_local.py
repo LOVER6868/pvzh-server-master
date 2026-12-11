@@ -333,8 +333,13 @@ def native_guard():
     if s.get('identityKind','native')=='native' and reported and reported!=s['digest']:
         log('rejected',route=endpoint,reason='CardDataMismatch');return fail('CardDataMismatch',409)
     from content_gate import UNVERIFIED_CARD_DATA
-    in_unverified_pool = (s.get('anonymous') and s.get('unverifiedAndroidPool') and
-                          not route and not reported and s['digest'] == UNVERIFIED_CARD_DATA)
+    pool = s.get('unverifiedAndroidPoolFingerprint')
+    if not pool and s.get('unverifiedAndroidPool'):
+        pool = s['digest']  # Rooms admitted before Web rules were decoupled.
+    if pool and reported:
+        return fail('CardDataMismatch',409)
+    in_unverified_pool = (s.get('anonymous') and pool and not route and not reported and
+                          pool == UNVERIFIED_CARD_DATA)
     if not native_verified(s,reported) and not manual_allowed(s) and not in_unverified_pool:
         log('rejected',route=endpoint,reason='NativeFingerprintRequired');return fail('CardDataNotInstalled: native content hash required or arm a manual compatibility room',403)
     if not ID.fullmatch(pid) or pid==s['web'] or (candidate and candidate['pid']!=pid):return fail('Not the selected test phone',403)

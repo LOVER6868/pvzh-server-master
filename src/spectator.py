@@ -168,7 +168,8 @@ def track_native(session, pid, opponent, content, initial, board, hybrid=None):
     if hybrid:
         identity = {k:hybrid.get(k) for k in ('versionId','digest','identityKind','rulesetMode','profileId','profileLabel')}
         identity['verified'] = bool((hybrid.get('candidate') or {}).get('verified'))
-        if hybrid.get('unverifiedAndroidPool'):
+        if hybrid.get('unverifiedAndroidPoolFingerprint') or hybrid.get('unverifiedAndroidPool'):
+            identity['webIdentityKind'] = identity['identityKind']
             identity['identityKind'] = 'unverified-pool'
     else:
         identity = {'identityKind':'unknown','digest':None,'versionId':None,'rulesetMode':None,'verified':False}
