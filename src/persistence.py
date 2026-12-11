@@ -20,7 +20,7 @@ def decks():
     }
 
 
-@persistence.route('/user/sync')
+@persistence.route('/user/sync', methods=['GET', 'POST'])
 def user():
     return {
         "TagCounters": {
