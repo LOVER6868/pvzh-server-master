@@ -10,6 +10,7 @@ import hybrid_local as H
 import hybrid_versions as V
 import matchmaking as M
 import cloud_resources as C
+import content_gate
 
 bp = Blueprint('anonymous_matchmaking', __name__, url_prefix='/multiplayer/v1')
 PREFIX='anonymous:v1:'
@@ -66,6 +67,10 @@ def profile(x):
     require(not record or W.balance_available(),'Balance recording is unavailable',409)
     require(target is None or opp=='native' and isinstance(target,str) and H.ID.fullmatch(target),'Invalid reserved persona')
     require(not manual or (opp=='native' and target and H.allow_unattested() and target in ids('PVZH_ANONYMOUS_MANUAL_PERSONAS')),'Manual testing requires operator-authorized reserved persona',403)
+    unverified_pool = x.get('allowUnverifiedAndroid', False)
+    require(type(unverified_pool) is bool, 'Invalid unverified Android preference')
+    require(not unverified_pool or (opp != 'web' and not manual and target is None),
+            'Unverified Android pool requires open Android matchmaking')
     native=x.get('nativeIdentity');registered=None
     if opp!='web':
         require(isinstance(native,dict),'Native identity required')
@@ -76,6 +81,9 @@ def profile(x):
         require(p['identityKind']=='native' or manual,'Native fingerprint required',403)
         require(registered is not None,'Native profile not registered by operator',409)
         require(version is None or version==p['versionId'],'Version mismatch',409)
+        if unverified_pool:
+            require(p['digest'] == content_gate.UNVERIFIED_CARD_DATA,
+                    'Select the native card data configured for the unverified Android pool', 409)
         require(p['identityKind']!='catalog' or compat['catalog']==p['digest'],'Catalog profile mismatch',409)
     else:require(not manual and target is None,'Invalid Web-only options');native=None
     if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1':
@@ -88,7 +96,7 @@ def profile(x):
     else:
         require(opp=='native' or os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','Webplay disabled',503)
     require(opp=='web' or H.enabled(),'Hybrid disabled',503)
-    return {'side':side,'opponent':opp,'compat':compat,'versionId':version,'deck':deck,'name':name,'native':native,'profile':registered,'target':target,'manual':manual,'full':full,'watchVisibility':visibility,'recordBalance':record,'bot':bot,'hosted':os.environ.get('PVZH_CLOUD_PRODUCTION')=='1','status':'waiting','created':time.time()}
+    return {'side':side,'opponent':opp,'compat':compat,'versionId':version,'deck':deck,'name':name,'native':native,'profile':registered,'target':target,'allowUnverifiedAndroid':unverified_pool,'manual':manual,'full':full,'watchVisibility':visibility,'recordBalance':record,'bot':bot,'hosted':os.environ.get('PVZH_CLOUD_PRODUCTION')=='1','status':'waiting','created':time.time()}
 
 def rate(kind,limit):
     # Local pilot: shared bounded counter; never trust forwarded IP headers.
@@ -271,11 +279,13 @@ def pair_native(pid,side,sd):
             if not p or V.get(p['profileId'])!=p or route and route['profileId']!=p['profileId']:continue
             verified=p['identityKind']=='native' and reported==p['digest']
             if reported and not verified:continue
-            if not verified and not (t['manual'] and pid==t['target'] and pid in ids('PVZH_ANONYMOUS_MANUAL_PERSONAS') and H.allow_unattested()):continue
+            unverified_pool = bool(t.get('allowUnverifiedAndroid') and not route and not reported and
+                                   p['digest'] == content_gate.UNVERIFIED_CARD_DATA)
+            if not verified and not unverified_pool and not (t['manual'] and pid==t['target'] and pid in ids('PVZH_ANONYMOUS_MANUAL_PERSONAS') and H.allow_unattested()):continue
             web=str(secrets.randbelow(10**15)+10**15)
             if web==pid or M.state(web) or H.room_for_phone(web) or virtual(web):continue
             rid=secrets.token_hex(16);pt=token();now=time.time();deck=H.safe_deck({**t['deck'],'side':t['side'],'name':t['name'],'heroAssetId':n['heroAssetId']});sel=H.selection_for(web,deck)
-            s={'id':rid,'status':'paired','side':t['side'],'digest':p['digest'],'versionId':p['versionId'],'identityKind':p['identityKind'],'manualCompatibility':t['manual'],'rulesetMode':p['rulesetMode'],'web':web,'selection':sel,'candidate':{'pid':pid,'side':side,'sd':sd,'name':str(x.get('PlayerName') or 'Android')[:32],'verified':verified,'seen':now},'sendId':0,'lastSend':None,'profileId':p['profileId'],'profileLabel':p['label'],'targetPlayerId':pid,'recordBalance':bool(W.balance_available() and (W.auto_record_balance() or (t.get('recordBalance') and pid in ids('PVZH_ANONYMOUS_BALANCE_PERSONAS')))),'bot':bool(t.get('bot')),'practice':False,'practiceSetup':None,'practiceTerrain':None,'anonymous':True,'anonymousTokenHash':hashed(pt),'anonymousFull':bool(t['full'] and pid in ids('PVZH_ANONYMOUS_FULLINFO_PERSONAS')),'anonymousPublic':t.get('watchVisibility','public')=='public' and pid in ids('PVZH_ANONYMOUS_PUBLIC_PERSONAS'),'names':{t['side']:t['name'],side:str(x.get('PlayerName') or 'Android')[:32]}}
+            s={'id':rid,'status':'paired','side':t['side'],'digest':p['digest'],'versionId':p['versionId'],'identityKind':p['identityKind'],'manualCompatibility':t['manual'],'rulesetMode':p['rulesetMode'],'web':web,'selection':sel,'candidate':{'pid':pid,'side':side,'sd':sd,'name':str(x.get('PlayerName') or 'Android')[:32],'verified':verified,'seen':now},'sendId':0,'lastSend':None,'profileId':p['profileId'],'profileLabel':p['label'],'targetPlayerId':pid,'recordBalance':bool(W.balance_available() and (W.auto_record_balance() or (t.get('recordBalance') and pid in ids('PVZH_ANONYMOUS_BALANCE_PERSONAS')))),'bot':bool(t.get('bot')),'practice':False,'practiceSetup':None,'practiceTerrain':None,'anonymous':True,'unverifiedAndroidPool':unverified_pool,'anonymousTokenHash':hashed(pt),'anonymousFull':bool(t['full'] and pid in ids('PVZH_ANONYMOUS_FULLINFO_PERSONAS')),'anonymousPublic':t.get('watchVisibility','public')=='public' and pid in ids('PVZH_ANONYMOUS_PUBLIC_PERSONAS'),'names':{t['side']:t['name'],side:str(x.get('PlayerName') or 'Android')[:32]}}
             with r.pipeline() as pipe:
                 if old:pipe.zrem(M.queue_key(old['content'],side),pid)
                 for a,b,fac,data in ((web,pid,t['side'],json.dumps(sel,separators=(',',':'))),(pid,web,side,sd)):
@@ -339,7 +349,7 @@ def viewer(t):
 def capabilities():
     hosted=os.environ.get('PVZH_CLOUD_PRODUCTION')=='1'
     import spectator
-    return {'hosted':hosted,'bots':not hosted or hosted_bots('web') or hosted_bots(), 'webBots':not hosted or hosted_bots('web'), 'nativeBots':not hosted or hosted_bots(),'fullInformation':(hosted_spectator() and spectator.enabled()) if hosted else spectator.enabled(),'manualCompatibility':not hosted and H.allow_unattested(),'webQueue':W.hosted_queue_enabled() if hosted else os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','balance':W.balance_available(),'autoRecordBalance':W.auto_record_balance(),'operatorSpectator':spectator.operator_enabled(),'spectatorInvites':spectator.enabled() and (not hosted or hosted_spectator())}
+    return {'hosted':hosted,'unverifiedAndroidFingerprint':content_gate.UNVERIFIED_CARD_DATA or None,'bots':not hosted or hosted_bots('web') or hosted_bots(), 'webBots':not hosted or hosted_bots('web'), 'nativeBots':not hosted or hosted_bots(),'fullInformation':(hosted_spectator() and spectator.enabled()) if hosted else spectator.enabled(),'manualCompatibility':not hosted and H.allow_unattested(),'webQueue':W.hosted_queue_enabled() if hosted else os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','balance':W.balance_available(),'autoRecordBalance':W.auto_record_balance(),'operatorSpectator':spectator.operator_enabled(),'spectatorInvites':spectator.enabled() and (not hosted or hosted_spectator())}
 
 @bp.get('/matches')
 def matches():

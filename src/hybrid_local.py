@@ -332,7 +332,10 @@ def native_guard():
     candidate=s.get('candidate');reported=request.headers.get('X-PvZH-Content-SHA256','')
     if s.get('identityKind','native')=='native' and reported and reported!=s['digest']:
         log('rejected',route=endpoint,reason='CardDataMismatch');return fail('CardDataMismatch',409)
-    if not native_verified(s,reported) and not manual_allowed(s):
+    from content_gate import UNVERIFIED_CARD_DATA
+    in_unverified_pool = (s.get('anonymous') and s.get('unverifiedAndroidPool') and
+                          not route and not reported and s['digest'] == UNVERIFIED_CARD_DATA)
+    if not native_verified(s,reported) and not manual_allowed(s) and not in_unverified_pool:
         log('rejected',route=endpoint,reason='NativeFingerprintRequired');return fail('CardDataNotInstalled: native content hash required or arm a manual compatibility room',403)
     if not ID.fullmatch(pid) or pid==s['web'] or (candidate and candidate['pid']!=pid):return fail('Not the selected test phone',403)
     if s.get('nativeCompleted') and endpoint not in ('pvp.complete_game','pvp.stock_win_game'):return fail('Match already completed',409)

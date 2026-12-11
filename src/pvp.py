@@ -157,7 +157,9 @@ def init_game():
                     profile={k:hs.get(k) for k in ('profileId','profileLabel','versionId','identityKind','rulesetMode','digest')}
                     profile['fingerprintVerified']=bool(hs['candidate']['verified'])
                     profile['bot']=bool(hs.get('bot'));profile['anonymous']=bool(hs.get('anonymous'))
-                    balance.start(session,first,second,hs['profileId'] or hs['digest'],replay_setup=replay_setup,match_type='hybrid_test',profile=profile)
+                    assumed = hs['digest'] if hs.get('unverifiedAndroidPool') else None
+                    balance.start(session,first,second,hs['profileId'] or hs['digest'],replay_setup=replay_setup,
+                                  match_type='hybrid_test',profile=profile,assumed_card_data=assumed)
                     balance.observe_recorder(session, hs.get('side'), web=True)
                     hs['balanceStarted']=True;hybrid_local.save(hs)
                 hybrid_local.log('native_init',room=session,side=st['faction'],seed=str(rng_seed & mask))
