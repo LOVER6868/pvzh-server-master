@@ -123,6 +123,8 @@ def init_game():
         entity = make_entity_model(first, second, board=board)
     except (ValueError, TypeError, KeyError) as exc:
         return failure('Cannot create initial game: ' + str(exc))
+    # Preserve the exact wire initialization for opted-in Balance diagnostics.
+    native_initial = {'entityModel': entity, 'rngSeedData': make_rng(rng_seed)}
     first_observer_init = False
     if managed_match:
         # Convert only THIS participant to 'playing'. The other side stays
@@ -148,7 +150,8 @@ def init_game():
                 assumed = admitted.removeprefix('unverified:') if admitted.startswith('unverified:') else None
                 ruleset = hashlib.sha256(admitted.encode()).hexdigest() if assumed else request.headers.get('X-PvZH-Content-SHA256', '')
                 balance.start(session, first, second, ruleset, replay_setup=replay_setup,
-                              match_type=st.get('match_type', 'casual'), assumed_card_data=assumed)
+                              match_type=st.get('match_type', 'casual'), assumed_card_data=assumed,
+                              native_initial=native_initial)
             else:
                 import hybrid_local
                 hs=hybrid_local.room(session)
@@ -161,13 +164,14 @@ def init_game():
                     if not assumed and hs.get('unverifiedAndroidPool'):
                         assumed = hs['digest']
                     balance.start(session,first,second,hs['profileId'] or hs['digest'],replay_setup=replay_setup,
-                                  match_type='hybrid_test',profile=profile,assumed_card_data=assumed)
+                                  match_type='hybrid_test',profile=profile,assumed_card_data=assumed,
+                                  native_initial=native_initial)
                     balance.observe_recorder(session, hs.get('side'), web=True)
                     hs['balanceStarted']=True;hybrid_local.save(hs)
                 hybrid_local.log('native_init',room=session,side=st['faction'],seed=str(rng_seed & mask))
             observe_recorder(session,st.get('faction'))
         touch_caller(pid, session)
-    payload = {'entityModel': entity, 'rngSeedData': make_rng(rng_seed),
+    payload = {**native_initial,
                'ec': 'CgQgACgA', 'sc': '', 'tec': '', 'cec': 'EAE=',
                'ty': 'InitialGameState', 'plays': '{}', 'gst': '0'}
     if first_observer_init:

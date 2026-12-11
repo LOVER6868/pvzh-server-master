@@ -26,7 +26,7 @@ _lock = Lock()
 _log = logging.getLogger(__name__)
 
 
-def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='casual', profile=None, assumed_card_data=None):
+def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='casual', profile=None, assumed_card_data=None, native_initial=None):
     if not _TOKEN:
         return
     try:
@@ -50,6 +50,14 @@ def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='ca
                 record.pop('replaySetup')
         if len(json.dumps(record, separators=(',', ':')).encode()) > _MAX_BYTES:
             return
+        # Raw models contain persona identifiers: opt in on private test servers only.
+        if os.environ.get('PVZH_BALANCE_NATIVE_INITIAL') == '1' and isinstance(native_initial, dict):
+            wire = {k: native_initial.get(k) for k in ('entityModel', 'rngSeedData')}
+            if all(isinstance(v, str) and v for v in wire.values()):
+                record['nativeInitial'] = wire
+                if len(json.dumps(record, separators=(',', ':')).encode()) > _MAX_BYTES:
+                    record.pop('nativeInitial')
+                    _log.warning('Native initialization exceeds Balance staging limit; retaining summary')
         if recorder.enabled():
             record['matchRecorder'] = recorder.metadata()
         with _lock:
@@ -107,7 +115,11 @@ def finish(match_id, reason='client_completion', winner=None, conceded_by=None, 
                     return
                 _completed[match_id] = record
                 return
-        recorder.fit(record,getattr(_outbox,'MAX_BYTES',56*1024))
+        limit = getattr(_outbox, 'MAX_BYTES', 56*1024)
+        if 'nativeInitial' in record and len(json.dumps(record, separators=(',', ':'), ensure_ascii=True).encode()) > limit:
+            record.pop('nativeInitial')
+            _log.warning('Native initialization exceeds Balance export limit; retaining command stream')
+        recorder.fit(record,limit)
         _outbox.enqueue(record)
     except Exception:
         _log.exception('Could not finalize Casual balance summary')
