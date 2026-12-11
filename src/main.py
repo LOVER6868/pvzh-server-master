@@ -29,6 +29,8 @@ from spectator import bp as spectator_bp
 app.register_blueprint(spectator_bp)
 from anonymous_matchmaking import bp as anonymous_bp
 app.register_blueprint(anonymous_bp)
+from guest_identity import bp as guest_identity_bp
+app.register_blueprint(guest_identity_bp)
 
 
 @app.route('/l/plantsvszombiesheroes-android-live.json', methods=['GET'])
