@@ -58,12 +58,14 @@ def profile(x):
     version=comp.get('versionId');require(version is None or isinstance(version,str) and VERSION.fullmatch(version),'Invalid version')
     deck=W.deck(x.get('deck'));name=W.display_name(x.get('name'),side)
     manual=x.get('manualCompatibility',False);full=x.get('allowFullInformation',False);target=x.get('targetPlayerId')
-    record=x.get('recordBalance',False);bot=x.get('bot',False)
+    record=x.get('recordBalance',False);bot=x.get('bot',False);sandbox=x.get('sandbox',False)
+    require(type(sandbox) is bool,'Invalid Sandbox option')
+    require(not sandbox or (W.sandbox_enabled() and opp=='web' and not bot and not record),'Sandbox requires Web-only opt-in without Balance or bots',403)
     require(all(type(v) is bool for v in (manual,full,record,bot)),'Invalid queue flags')
     visibility=x.get('watchVisibility','public')
     require(isinstance(visibility,str) and visibility in ('public','invite'),'Invalid spectator visibility')
     require(not bot or opp in ('web','native'),'Select Web only or Android only for bot play')
-    record=record or W.auto_record_balance()
+    record=not sandbox and (record or W.auto_record_balance())
     require(not record or W.balance_available(),'Balance recording is unavailable',409)
     require(target is None or opp=='native' and isinstance(target,str) and H.ID.fullmatch(target),'Invalid reserved persona')
     require(not manual or (opp=='native' and target and H.allow_unattested() and target in ids('PVZH_ANONYMOUS_MANUAL_PERSONAS')),'Manual testing requires operator-authorized reserved persona',403)
@@ -97,7 +99,7 @@ def profile(x):
     else:
         require(opp=='native' or os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','Webplay disabled',503)
     require(opp=='web' or H.enabled(),'Hybrid disabled',503)
-    return {'side':side,'opponent':opp,'compat':compat,'versionId':version,'deck':deck,'name':name,'native':native,'profile':registered,'target':target,'allowUnverifiedAndroid':unverified_pool,'manual':manual,'full':full,'watchVisibility':visibility,'recordBalance':record,'bot':bot,'hosted':os.environ.get('PVZH_CLOUD_PRODUCTION')=='1','status':'waiting','created':time.time()}
+    return {'side':side,'opponent':opp,'compat':compat,'versionId':version,'deck':deck,'name':name,'native':native,'profile':registered,'target':target,'allowUnverifiedAndroid':unverified_pool,'manual':manual,'full':full,'watchVisibility':visibility,'recordBalance':record,'sandbox':sandbox,'bot':bot,'hosted':os.environ.get('PVZH_CLOUD_PRODUCTION')=='1','status':'waiting','created':time.time()}
 
 def rate(kind,limit):
     # Local pilot: shared bounded counter; never trust forwarded IP headers.
@@ -109,20 +111,20 @@ def capacity_web():
     return sum(1 for k in r.scan_iter(match=W.PREFIX+'*') if W.ROOM.fullmatch(M.txt(k).removeprefix(W.PREFIX)))<cap
 
 def assign(t,kind,rid,pt,record=False):
-    return {**t,'status':'matched','assignment':{'kind':kind,'side':t['side'],'room':rid,'matchId':('web-' if kind=='web-web' else 'native-')+rid,'playerToken':pt,'recordBalance':record,'bot':bool(t.get('bot'))}}
+    return {**t,'status':'matched','assignment':{'kind':kind,'side':t['side'],'room':rid,'matchId':('web-' if kind=='web-web' else 'native-')+rid,'playerToken':pt,'recordBalance':record,'sandbox':bool(t.get('sandbox')),'bot':bool(t.get('bot'))}}
 
 def pair_web(k,t,entries):
     if t['opponent']=='native':return False
     hosted=os.environ.get('PVZH_CLOUD_PRODUCTION')=='1'
     if hosted and not W.hosted_queue_enabled():return False
     for pk,p in entries:
-        if pk==k or p['status']!='waiting' or p['opponent']=='native' or t['side']==p['side'] or t['compat']!=p['compat'] or t['versionId']!=p['versionId']:continue
+        if pk==k or p['status']!='waiting' or p['opponent']=='native' or t['side']==p['side'] or t['compat']!=p['compat'] or t['versionId']!=p['versionId'] or bool(t.get('sandbox'))!=bool(p.get('sandbox')):continue
         if hosted and any(not hosted_ticket_allowed(v) for v in (t,p)):continue
         with r.lock(W.PREFIX+'create-lock',timeout=10,blocking_timeout=2):
             if not capacity_web() or (hosted and C.admission()):return False
             rid=secrets.token_hex(12);players=[t,p];tokens={v['side']:token() for v in players}
-            record=W.balance_available() and (W.auto_record_balance() or all(v.get('recordBalance',False) for v in players))
-            s={'spectatorVersion':t['versionId'],'balance':record,'balanceStatus':'waiting' if record else 'disabled','startedAt':time.time(),'compat':t['compat'],'seed':str(secrets.randbits(32)),'board':W.web_board(rid),'invite':'','tokens':tokens,'decks':{v['side']:v['deck'] for v in players},'names':{v['side']:v['name'] for v in players},'actions':[],'acks':{},'fault':None,'finished':False,'anonymous':True,'hostedWeb':hosted,'anonymousFull':(not hosted or hosted_spectator()) and all(v['full'] for v in players),'anonymousPublic':all(v.get('watchVisibility','public')=='public' for v in players),'lastSeen':{v['side']:time.time() for v in players}}
+            sandbox=bool(t.get('sandbox'));record=not sandbox and W.balance_available() and (W.auto_record_balance() or all(v.get('recordBalance',False) for v in players))
+            s={'spectatorVersion':t['versionId'],'sandbox':sandbox,'balance':record,'balanceStatus':'waiting' if record else 'disabled','startedAt':time.time(),'compat':t['compat'],'seed':str(secrets.randbits(32)),'board':W.web_board(rid),'invite':'','tokens':tokens,'decks':{v['side']:v['deck'] for v in players},'names':{v['side']:v['name'] for v in players},'actions':[],'acks':{},'fault':None,'finished':False,'anonymous':True,'hostedWeb':hosted,'anonymousFull':(not hosted or hosted_spectator()) and all(v['full'] for v in players),'anonymousPublic':all(v.get('watchVisibility','public')=='public' for v in players),'lastSeen':{v['side']:time.time() for v in players}}
             with r.pipeline() as pipe:
                 write(W.PREFIX+rid,s,JOIN,pipe)
                 for key,v in ((k,t),(pk,p)):write(key,assign(v,'web-web',rid,tokens[v['side']],record),JOIN,pipe)
@@ -352,7 +354,7 @@ def viewer(t):
 def capabilities():
     hosted=os.environ.get('PVZH_CLOUD_PRODUCTION')=='1'
     import spectator
-    return {'hosted':hosted,'unverifiedAndroidFingerprint':content_gate.UNVERIFIED_CARD_DATA or None,'bots':not hosted or hosted_bots('web') or hosted_bots(), 'webBots':not hosted or hosted_bots('web'), 'nativeBots':not hosted or hosted_bots(),'fullInformation':(hosted_spectator() and spectator.enabled()) if hosted else spectator.enabled(),'manualCompatibility':not hosted and H.allow_unattested(),'webQueue':W.hosted_queue_enabled() if hosted else os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','balance':W.balance_available(),'autoRecordBalance':W.auto_record_balance(),'operatorSpectator':spectator.operator_enabled(),'spectatorInvites':spectator.enabled() and (not hosted or hosted_spectator())}
+    return {'hosted':hosted,'unverifiedAndroidFingerprint':content_gate.UNVERIFIED_CARD_DATA or None,'bots':not hosted or hosted_bots('web') or hosted_bots(), 'webBots':not hosted or hosted_bots('web'), 'nativeBots':not hosted or hosted_bots(),'fullInformation':(hosted_spectator() and spectator.enabled()) if hosted else spectator.enabled(),'manualCompatibility':not hosted and H.allow_unattested(),'webQueue':W.hosted_queue_enabled() if hosted else os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','balance':W.balance_available(),'autoRecordBalance':W.auto_record_balance(),'sandbox':W.sandbox_enabled() and (W.hosted_queue_enabled() if hosted else os.environ.get('PVZH_WEBPLAY_ENABLED')=='1'),'operatorSpectator':spectator.operator_enabled(),'spectatorInvites':spectator.enabled() and (not hosted or hosted_spectator())}
 
 @bp.get('/matches')
 def matches():

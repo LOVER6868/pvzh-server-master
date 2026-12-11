@@ -216,7 +216,7 @@ def _read(entry):
         digest=acks.get('Plants',{}).get('digest') if acks.get('Plants')==acks.get('Zombies') else None
         status='fault' if s.get('fault') else 'finished' if s.get('finished') else 'live'
         return {'status':status,'total':total,'actions':[{'sequence':a['sequence'],'side':a['side'],'action':a['action']} for a in actions[:total]],
-                'setup':{'seed':s['seed'],'decks':s['decks'],'board':s['board'],'compat':s['compat'],'versionId':s.get('spectatorVersion')},
+                'setup':{'seed':s['seed'],'decks':s['decks'],'board':s['board'],'compat':s['compat'],'versionId':s.get('spectatorVersion'),'sandbox':s.get('sandbox') is True},
                 'names':{k:s.get('names',{}).get(k,k) for k in ('Plants','Zombies')},'settledDigest':digest}
     import cursor_relay
     from matchmaking import state

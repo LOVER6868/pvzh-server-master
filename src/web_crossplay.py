@@ -20,7 +20,7 @@ PREFIX = 'webplay:v1:'
 HEX = re.compile(r'[0-9a-f]{64}\Z')
 ROOM = re.compile(r'[0-9a-f]{24}\Z')
 ARITY = {'play':5,'choose':2,'chooseOffer':2,'chooseBlock':4,'selectLevel':2,
-         'mulliganCard':1,'toggleMulligan':1,'replaceMulligan':1,'finishMulligan':1,'endPhase':0,'concede':1}
+         'mulliganCard':1,'toggleMulligan':1,'replaceMulligan':1,'finishMulligan':1,'endPhase':0,'concede':1,'sandboxCommand':1}
 
 class Fault(Exception):
     def __init__(self, message, status=400):
@@ -46,11 +46,40 @@ def deck(x):
     require(isinstance(x['powers'],list) and len(x['powers'])==4 and len(set(map(str,x['powers'])))==4 and all(number(v) and v>0 for v in x['powers']), 'Invalid powers')
     return x
 
-def action(x, side):
+def sandbox_enabled():
+    return os.environ.get('PVZH_WEB_SANDBOX','1')=='1'
+
+def sandbox_command(c):
+    require(isinstance(c,dict),'Invalid Sandbox command')
+    kind=c.get('kind')
+    def exact(keys): return set(c)==set(keys)
+    def integer(v,lo,hi): return type(v) is int and lo<=v<=hi
+    def ref(v): return isinstance(v,str) and bool(re.fullmatch(r'(?:[0-9]{1,10}|lane:[0-4]|deck:(?:Plants|Zombies):[0-9]{1,4})',v))
+    def safe(v,depth=0):
+        if depth>8:return False
+        if v is None or type(v) is bool:return True
+        if type(v) in (int,float):return abs(v)<=1000000
+        if isinstance(v,str):return len(v)<=512
+        if isinstance(v,list):return len(v)<=64 and all(safe(x,depth+1) for x in v)
+        return isinstance(v,dict) and len(v)<=64 and all(re.fullmatch(r'[A-Za-z0-9_]{1,96}',k) and k not in ('__proto__','constructor','prototype') and safe(x,depth+1) for k,x in v.items())
+    if kind=='add':
+        require(exact(('kind','side','guid','count')) and c['side'] in SIDES and integer(c['guid'],1,2147483647) and integer(c['count'],1,20),'Invalid Sandbox card')
+    elif kind=='resources':
+        require(exact(('kind','side','amount','mode')) and c['side'] in SIDES and integer(c['amount'],-10000,10000) and c['mode'] in ('set','add'),'Invalid Sandbox resources')
+    elif kind=='limit':
+        require(exact(('kind','enabled')) and type(c['enabled']) is bool,'Invalid Sandbox hand limit')
+    elif kind=='effect':
+        require(exact(('kind','effect','data','source','targets')) and isinstance(c['effect'],str) and bool(re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,95}EffectDescriptor',c['effect'])) and isinstance(c['data'],dict) and safe(c['data']) and len(json.dumps(c['data'],separators=(',',':'),ensure_ascii=False))<=4096 and ref(c['source']) and isinstance(c['targets'],list) and 1<=len(c['targets'])<=20 and all(ref(v) for v in c['targets']),'Invalid Sandbox effect')
+    else:raise Fault('Unknown Sandbox command')
+    return c
+
+def action(x, side, sandbox=False):
     require(isinstance(x,dict) and set(x)=={'method','args'},'Invalid action')
     m,a=x['method'],x['args']
     require(isinstance(m,str) and m in ARITY and isinstance(a,list) and len(a)==ARITY[m],'Unsupported action')
-    if m in ('replaceMulligan','finishMulligan','concede'):
+    if m=='sandboxCommand':
+        require(sandbox and sandbox_enabled(),'Sandbox is not enabled for this room',403);sandbox_command(a[0])
+    elif m in ('replaceMulligan','finishMulligan','concede'):
         require(a==[side],'Wrong player',403)
     elif m=='chooseBlock':
         require(type(a[0]) is bool and all(v is None or number(v) for v in a[1:]),'Invalid block action')
@@ -135,7 +164,7 @@ def web_record(room,s,val):
     return record
 
 def publish_balance(key,s):
-    if not s.get('balance') or not s.get('finished') or s.get('fault') or s.get('balanceStatus')=='saved':return
+    if s.get('sandbox') or not s.get('balance') or not s.get('finished') or s.get('fault') or s.get('balanceStatus')=='saved':return
     if not balance_available():s['balanceStatus']='unavailable';save(key,s);return
     try:
         from balance_outbox import publish_web_record
@@ -242,7 +271,7 @@ def poll(room):
         out={'side':side,'sequence':len(s['actions']),
                 'balance':s.get('balance',False),'balanceStatus':s.get('balanceStatus','disabled'),'names':{k:s.get('names',{}).get(k,k) for k in s['tokens']},'actions':s['actions'][after:after+32],'status':status(s),'fault':s['fault'],'acks':s['acks']}
         if request.args.get('knownSetup')!='1':
-            out.update(seed=s['seed'],board=s.get('board'),decks=s['decks'] if len(s['tokens'])==2 else None)
+            out.update(seed=s['seed'],board=s.get('board'),decks=s['decks'] if len(s['tokens'])==2 else None,sandbox=s.get('sandbox') is True)
         return out
     return with_room(room,run)
 
@@ -277,7 +306,7 @@ def ack(room):
 def submit(room):
     x=body()
     def run(key,s):
-        side=auth(s); cmd=action(x.get('action'),side); nonce=x.get('nonce')
+        side=auth(s); cmd=action(x.get('action'),side,s.get('sandbox') is True); nonce=x.get('nonce')
         require(isinstance(nonce,str) and re.fullmatch(r'[0-9a-f]{32}',nonce),'Invalid action nonce')
         for old in reversed(s['actions']):
             if old['side']==side and old['nonce']==nonce:
