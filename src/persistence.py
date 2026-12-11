@@ -11,7 +11,7 @@ def ping():
     return 'ping'
 
 
-@persistence.route('/decks/sync')
+@persistence.route('/decks/sync', methods=['GET', 'POST'])
 def decks():
     return {
         "version": 1,
@@ -80,7 +80,7 @@ def user():
     }
 
 
-@persistence.route('/inventory/sync')
+@persistence.route('/inventory/sync', methods=['GET', 'POST'])
 def inventory():
     return {
         "lastUpdated": 0,
