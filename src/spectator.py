@@ -40,12 +40,16 @@ def operator_enabled():
             os.environ.get('PVZH_CURSOR_RELAY')=='1' and
             len(os.environ.get('PVZH_BALANCE_TOKEN',''))>=24)
 
-def enabled():
-    if os.environ.get('PVZH_CLOUD_PRODUCTION') == '1':
-        import anonymous_matchmaking as A
-        return operator_enabled() or (A.hosted_spectator() and A.enabled())
-    return (os.environ.get('PVZH_SPECTATOR_LOCAL') == '1'
+def local_operator_enabled():
+    return (os.environ.get('PVZH_CLOUD_PRODUCTION') != '1'
+            and os.environ.get('PVZH_SPECTATOR_LOCAL') == '1'
             and len(os.environ.get('PVZH_SPECTATOR_TOKEN', '')) >= 32)
+
+def enabled():
+    import anonymous_matchmaking as A
+    if os.environ.get('PVZH_CLOUD_PRODUCTION') == '1':
+        return operator_enabled() or (A.hosted_spectator() and A.enabled())
+    return local_operator_enabled() or (os.environ.get('PVZH_SPECTATOR_LOCAL','1') == '1' and A.enabled())
 
 
 def origin_ok():
@@ -64,7 +68,7 @@ def guard():
     if operator_enabled():
         expected='Bearer '+os.environ['PVZH_BALANCE_TOKEN']
         if hmac.compare_digest(expected.encode(),request.headers.get('Authorization','').encode()):return None
-    if os.environ.get('PVZH_CLOUD_PRODUCTION') != '1':
+    if local_operator_enabled():
         expected = 'Bearer ' + os.environ['PVZH_SPECTATOR_TOKEN']
         supplied = request.headers.get('Authorization', '')
         if hmac.compare_digest(expected.encode(), supplied.encode()):return None

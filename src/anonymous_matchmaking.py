@@ -27,10 +27,11 @@ def enabled():
     if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1':
         return os.environ.get('PVZH_HOSTED_NATIVE_QUEUE')=='1' and H.enabled() and C.enabled() and not C.production_issues()
     return os.environ.get('PVZH_ANONYMOUS_LOCAL')=='1'
-def hosted_spectator():return os.environ.get('PVZH_HOSTED_SPECTATOR')=='1'
-def hosted_bots():return os.environ.get('PVZH_HOSTED_BOTS')=='1'
+def hosted_spectator():return os.environ.get('PVZH_HOSTED_SPECTATOR','1')=='1'
+def hosted_bots(opponent='native'):
+    return os.environ.get('PVZH_HOSTED_BOTS','1' if opponent=='web' else '0')=='1'
 def hosted_ticket_allowed(t):
-    return bool(t.get('hosted') and not t.get('manual') and (not t.get('bot') or hosted_bots()) and (not t.get('full') or hosted_spectator()))
+    return bool(t.get('hosted') and not t.get('manual') and (not t.get('bot') or hosted_bots(t.get('opponent'))) and (not t.get('full') or hosted_spectator()))
 def ids(name):return {x.strip() for x in os.environ.get(name,'').split(',') if H.ID.fullmatch(x.strip())}
 def token():return secrets.token_urlsafe(32)
 def hashed(t):return hashlib.sha256(t.encode('ascii')).hexdigest()
@@ -60,7 +61,7 @@ def profile(x):
     require(all(type(v) is bool for v in (manual,full,record,bot)),'Invalid queue flags')
     visibility=x.get('watchVisibility','public')
     require(isinstance(visibility,str) and visibility in ('public','invite'),'Invalid spectator visibility')
-    require(not bot or opp=='native','Bot requires Android-only queue')
+    require(not bot or opp in ('web','native'),'Select Web only or Android only for bot play')
     record=record or W.auto_record_balance()
     require(not record or W.balance_available(),'Balance recording is unavailable',409)
     require(target is None or opp=='native' and isinstance(target,str) and H.ID.fullmatch(target),'Invalid reserved persona')
@@ -79,7 +80,7 @@ def profile(x):
     else:require(not manual and target is None,'Invalid Web-only options');native=None
     if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1':
         require(not manual,'Hosted manual compatibility disabled',403)
-        require(not bot or hosted_bots(),'Hosted bots disabled',403)
+        require(not bot or hosted_bots(opp),'Hosted bots disabled',403)
         require(not full or hosted_spectator(),'Hosted full-information spectating disabled',403)
         if not W.hosted_queue_enabled():
             require(opp!='web','Hosted Web queue disabled',503)
@@ -338,7 +339,7 @@ def viewer(t):
 def capabilities():
     hosted=os.environ.get('PVZH_CLOUD_PRODUCTION')=='1'
     import spectator
-    return {'hosted':hosted,'bots':not hosted or hosted_bots(),'fullInformation':(hosted_spectator() and spectator.enabled()) if hosted else spectator.enabled(),'manualCompatibility':not hosted and H.allow_unattested(),'webQueue':W.hosted_queue_enabled() if hosted else os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','balance':W.balance_available(),'autoRecordBalance':W.auto_record_balance(),'operatorSpectator':spectator.operator_enabled(),'spectatorInvites':spectator.enabled() and (not hosted or hosted_spectator())}
+    return {'hosted':hosted,'bots':not hosted or hosted_bots('web') or hosted_bots(), 'webBots':not hosted or hosted_bots('web'), 'nativeBots':not hosted or hosted_bots(),'fullInformation':(hosted_spectator() and spectator.enabled()) if hosted else spectator.enabled(),'manualCompatibility':not hosted and H.allow_unattested(),'webQueue':W.hosted_queue_enabled() if hosted else os.environ.get('PVZH_WEBPLAY_ENABLED')=='1','balance':W.balance_available(),'autoRecordBalance':W.auto_record_balance(),'operatorSpectator':spectator.operator_enabled(),'spectatorInvites':spectator.enabled() and (not hosted or hosted_spectator())}
 
 @bp.get('/matches')
 def matches():
