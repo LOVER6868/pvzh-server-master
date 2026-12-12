@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from collections import OrderedDict
 from threading import Lock
 
@@ -26,6 +27,14 @@ _lock = Lock()
 _log = logging.getLogger(__name__)
 
 
+def _native_display_name(data):
+    value = data.get('PlayerName')
+    if not isinstance(value, str):
+        return None
+    value = ''.join(c for c in value if not unicodedata.category(c).startswith('C') and unicodedata.category(c) not in ('Zl', 'Zp')).strip()[:32]
+    return value or None
+
+
 def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='casual', profile=None, assumed_card_data=None, native_initial=None):
     if not _TOKEN:
         return
@@ -38,6 +47,7 @@ def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='ca
             'players': [{
                 'faction': data['Faction'], 'heroId': data['HeroId'],
                 'deck': data['Deck']['main'], 'superpowers': data['Deck']['super'],
+                'displayName': _native_display_name(data),
             } for data in (first, second)],
         }
         if assumed_card_data is not None:
