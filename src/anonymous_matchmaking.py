@@ -5,6 +5,7 @@ The existing native protocol is retained (Casual, not client Challenge mode).
 import hashlib, hmac, json, os, re, secrets, time
 from flask import Blueprint, request
 from utils import r
+from display_names import native_display_name
 import web_crossplay as W
 import hybrid_local as H
 import hybrid_versions as V
@@ -290,7 +291,7 @@ def pair_native(pid,side,sd):
             web=str(secrets.randbelow(10**15)+10**15)
             if web==pid or M.state(web) or H.room_for_phone(web) or virtual(web):continue
             rid=secrets.token_hex(16);pt=token();now=time.time();deck=H.safe_deck({**t['deck'],'side':t['side'],'name':t['name'],'heroAssetId':n['heroAssetId']});sel=H.selection_for(web,deck)
-            s={'id':rid,'status':'paired','side':t['side'],'digest':p['digest'],'versionId':p['versionId'],'identityKind':p['identityKind'],'manualCompatibility':t['manual'],'rulesetMode':p['rulesetMode'],'web':web,'selection':sel,'candidate':{'pid':pid,'side':side,'sd':sd,'name':str(x.get('PlayerName') or 'Android')[:32],'verified':verified,'seen':now},'sendId':0,'lastSend':None,'profileId':p['profileId'],'profileLabel':p['label'],'targetPlayerId':pid,'recordBalance':bool(W.balance_available() and (W.auto_record_balance() or (t.get('recordBalance') and pid in ids('PVZH_ANONYMOUS_BALANCE_PERSONAS')))),'bot':bool(t.get('bot')),'practice':False,'practiceSetup':None,'practiceTerrain':None,'anonymous':True,'unverifiedAndroidPoolFingerprint':unverified_pool,'anonymousTokenHash':hashed(pt),'anonymousFull':bool(t['full'] and pid in ids('PVZH_ANONYMOUS_FULLINFO_PERSONAS')),'anonymousPublic':t.get('watchVisibility','public')=='public' and pid in ids('PVZH_ANONYMOUS_PUBLIC_PERSONAS'),'names':{t['side']:t['name'],side:str(x.get('PlayerName') or 'Android')[:32]}}
+            s={'id':rid,'status':'paired','side':t['side'],'digest':p['digest'],'versionId':p['versionId'],'identityKind':p['identityKind'],'manualCompatibility':t['manual'],'rulesetMode':p['rulesetMode'],'web':web,'selection':sel,'candidate':{'pid':pid,'side':side,'sd':sd,'name':native_display_name(x) or side,'verified':verified,'seen':now},'sendId':0,'lastSend':None,'profileId':p['profileId'],'profileLabel':p['label'],'targetPlayerId':pid,'recordBalance':bool(W.balance_available() and (W.auto_record_balance() or (t.get('recordBalance') and pid in ids('PVZH_ANONYMOUS_BALANCE_PERSONAS')))),'bot':bool(t.get('bot')),'practice':False,'practiceSetup':None,'practiceTerrain':None,'anonymous':True,'unverifiedAndroidPoolFingerprint':unverified_pool,'anonymousTokenHash':hashed(pt),'anonymousFull':bool(t['full'] and pid in ids('PVZH_ANONYMOUS_FULLINFO_PERSONAS')),'anonymousPublic':t.get('watchVisibility','public')=='public' and pid in ids('PVZH_ANONYMOUS_PUBLIC_PERSONAS'),'names':{t['side']:t['name'],side:native_display_name(x) or side}}
             with r.pipeline() as pipe:
                 if old:pipe.zrem(M.queue_key(old['content'],side),pid)
                 for a,b,fac,data in ((web,pid,t['side'],json.dumps(sel,separators=(',',':'))),(pid,web,side,sd)):

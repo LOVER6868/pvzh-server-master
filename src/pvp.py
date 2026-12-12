@@ -8,6 +8,7 @@ from flask import Blueprint, g, request
 from utils import get_id, make_entity_model, make_rng, ordered_selection_pool, mask, r
 from content_gate import verify_content_header
 import balance
+from display_names import selection_names
 import cursor_relay
 from pvp_play_wire import conceding_faction
 from matchmaking import (state, txt, MATCH_TTL, JOIN_TTL, GAME_IDLE_TTL,
@@ -178,7 +179,8 @@ def init_game():
         try:
             import spectator
             from match_board import web_board
-            spectator.track_native(session, pid, opponent, g.pvzh_content_digest, payload, board or web_board(), hs)
+            spectator.track_native(session, pid, opponent, g.pvzh_content_digest, payload, board or web_board(), hs,
+                                   names=selection_names(first, second))
         except Exception:
             # Observability must never prevent the match from starting.
             pass

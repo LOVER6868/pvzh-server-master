@@ -155,7 +155,7 @@ def track_web(room):
         _add('web-'+room, {'kind':'web-web','room':room})
 
 
-def track_native(session, pid, opponent, content, initial, board, hybrid=None):
+def track_native(session, pid, opponent, content, initial, board, hybrid=None, *, names=None):
     if not enabled() or not NATIVE_ID.fullmatch(session or ''): return
     if os.environ.get('PVZH_CLOUD_PRODUCTION')=='1' and not operator_enabled():
         import anonymous_matchmaking as A
@@ -193,7 +193,8 @@ def track_native(session, pid, opponent, content, initial, board, hybrid=None):
         with _lock:
             if 'native-'+session not in _entries: return
     _add('native-'+session, {'kind':'web-native' if hybrid else 'native-native', 'room':session,
-                            'participants':(pid,opponent),'setup':copy.deepcopy(setup)})
+                            'participants':(pid,opponent),'setup':copy.deepcopy(setup),
+                            'names':dict(names or {})})
 
 
 def capture_enabled(session):
@@ -235,7 +236,7 @@ def _read(entry):
         start=len(actions)
         actions.extend({'sequence':start+i+1,'p':p} for i,p in enumerate(trace['plays']))
         if len(actions)>=trace['total']:break
-    return {'status':'live' if active or len(actions)<trace['total'] else 'ended','total':len(actions),'actions':actions,'setup':entry['setup']}
+    return {'status':'live' if active or len(actions)<trace['total'] else 'ended','total':len(actions),'actions':actions,'setup':entry['setup'],'names':entry.get('names',{})}
 
 
 

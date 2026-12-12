@@ -7,6 +7,7 @@ import hybrid_versions
 from collections import Counter
 from flask import Blueprint, current_app, g, request
 from utils import r
+from display_names import native_display_name
 from match_board import web_board, TERRAIN_COMPONENT, PLAYER
 
 bp=Blueprint('hybrid_local',__name__,url_prefix='/hybrid/v1')
@@ -292,7 +293,7 @@ def offer_phone(pid,side,sd,allow_open=False):
         except (TypeError,ValueError):return fail('Phone must use a complete native deck',400)
         verified=native_verified(s,request.headers.get('X-PvZH-Content-SHA256'))
         if not verified and not manual_allowed(s):return fail('Native fingerprint required',403)
-        s['candidate']={'pid':pid,'side':side,'sd':sd,'name':str(x.get('PlayerName') or 'Android')[:32],'verified':verified,'seen':time.time()};save(s)
+        s['candidate']={'pid':pid,'side':side,'sd':sd,'name':native_display_name(x) or side,'verified':verified,'seen':time.time()};save(s)
         if not candidate:log('phone_waiting',room=s['id'],side=side,fingerprintVerified=verified)
         return waiting()
 
