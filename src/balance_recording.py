@@ -44,3 +44,18 @@ def accepting(started_at=None):
     except Exception:
         # Fail closed for new recording, not for export of saved records.
         return False
+
+def match_accepting(match_id):
+    """Remember the first native initialization, even if recording is paused."""
+    try:
+        key='pvzh:balance:v1:match-policy:'+match_id
+        raw=r.get(key)
+        if raw is None:
+            s=status()
+            stamp=r.time()
+            now=float(stamp[0])+float(stamp[1])/1000000
+            r.set(key,json.dumps({'startedAt':now,'allowed':not s['paused']}),nx=True,ex=7200)
+            raw=r.get(key)
+        value=json.loads(raw)
+        return value['allowed'] and accepting(value['startedAt'])
+    except Exception:return False
