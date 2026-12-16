@@ -127,3 +127,16 @@ def balance_connection():
             'ownerConfigured':owner_auth.configured(),'ownerAuthenticated':owner_ok,
             'autoRecordBalance':web_crossplay.auto_record_balance(),
             'cleanupAuthorized':owner_ok or not owner_auth.hosted()},200,{'Cache-Control':'no-store'}
+
+@bp.route('/balance-recording',methods=['GET','POST'])
+def balance_recording_control():
+    import balance, owner_auth, balance_recording
+    if not balance.authorized() or not owner_auth.ack_authorized():return {'error':'Balance token and owner password required'},403
+    try:
+        if request.method=='POST':
+            data=request.get_json(silent=True)
+            if not isinstance(data,dict) or type(data.get('paused')) is not bool:return {'error':'Expected paused boolean'},400
+            value=balance_recording.set_paused(data['paused'])
+        else:value=balance_recording.status()
+        return value,200,{'Cache-Control':'no-store'}
+    except Exception:return {'error':'Recording policy unavailable; no change confirmed'},503
