@@ -259,7 +259,7 @@ def join(room):
         require(isinstance(x.get('invite'),str) and secrets.compare_digest(x['invite'].encode(),s['invite'].encode()),'Invalid invitation',403)
         require(comp==s['compat'],'Catalog or engine mismatch',409)
         side=next(v for v in SIDES if v not in s['tokens']); require(x.get('side')==side,'Choose '+side,409)
-        require(not s.get('balance') or auto_record_balance() or x.get('balance') is True,'Host enabled Balance recording; tick the Balance checkbox to consent',409)
+        require(not s.get('balance') or os.environ.get('PVZH_AUTO_RECORD_BALANCE')=='1' or x.get('balance') is True,'Host enabled Balance recording; tick the Balance checkbox to consent',409)
         name=display_name(x.get('name'),side); token=side_token(); s['tokens'][side]=token;s['decks'][side]=profile;s.setdefault('names',{})[side]=name;s['invite']='';save(key,s);audit('join',key,s,side=side,name=name,deck=profile)
         try:
             import spectator
@@ -307,8 +307,14 @@ def ack(room):
                 if not s['fault']: audit('divergence',key,s,acks=s['acks'])
                 s['fault']='State mismatch at sequence '+str(x['sequence'])
             elif val['finished'] and not s['finished']:
-                s['finished']=True; s['finishedAt']=time.time(); import balance_recording; s['balanceDecision']=balance_recording.accepting(s['startedAt']);
-                if s.get('balance') and not s['balanceDecision']:s['balance']=False;s['balanceStatus']='recording paused — not saved'
+                s['finished']=True; s['finishedAt']=time.time(); import balance_recording
+                try:
+                    policy=balance_recording.status()
+                    s['balanceDecision']=not policy['paused'] and s['startedAt']>=policy['cutoff']
+                except Exception:
+                    # Leave the decision pending if policy storage is unavailable.
+                    pass
+                if s.get('balance') and s.get('balanceDecision') is False:s['balance']=False;s['balanceStatus']='recording paused — not saved'
                 audit('finished',key,s,digest=val['digest'])
             elif not old or old['sequence']!=val['sequence']: audit('settled',key,s,digest=val['digest'],owner=val['owner'])
         save(key,s);publish_balance(key,s);return {'status':status(s),'fault':s['fault'],'balanceStatus':s.get('balanceStatus','disabled')}
