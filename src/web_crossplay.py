@@ -167,6 +167,14 @@ def web_record(room,s,val):
 def publish_balance(key,s):
     if s.get('sandbox') or not s.get('balance') or not s.get('finished') or s.get('fault') or s.get('balanceStatus')=='saved':return
     if s.get('balanceDecision') is False:return
+    if 'balanceDecision' not in s:
+        import balance_recording
+        try:policy=balance_recording.status()
+        except Exception:return
+        if not policy['paused'] and s['startedAt']>=policy['cutoff'] or s.get('finishedAt',0)<=policy['changedAt']:
+            s['balanceDecision']=True
+        else:
+            s['balanceDecision']=False;s['balance']=False;s['balanceStatus']='recording paused — not saved';save(key,s);return
     if not balance_available():s['balanceStatus']='unavailable';save(key,s);return
     try:
         from balance_outbox import publish_web_record
@@ -300,8 +308,8 @@ def ack(room):
                 s['fault']='State mismatch at sequence '+str(x['sequence'])
             elif val['finished'] and not s['finished']:
                 s['finished']=True; s['finishedAt']=time.time(); import balance_recording; s['balanceDecision']=balance_recording.accepting(s['startedAt']);
-            if s.get('balance') and not s['balanceDecision']:s['balance']=False;s['balanceStatus']='recording paused — not saved'
-            audit('finished',key,s,digest=val['digest'])
+                if s.get('balance') and not s['balanceDecision']:s['balance']=False;s['balanceStatus']='recording paused — not saved'
+                audit('finished',key,s,digest=val['digest'])
             elif not old or old['sequence']!=val['sequence']: audit('settled',key,s,digest=val['digest'],owner=val['owner'])
         save(key,s);publish_balance(key,s);return {'status':status(s),'fault':s['fault'],'balanceStatus':s.get('balanceStatus','disabled')}
     return with_room(room,run)
