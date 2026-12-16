@@ -236,6 +236,8 @@ def create():
                 if key in v and (type(v[key])!=int or not low<=v[key]<=high):return error('Invalid practice '+key)
             if v.get('hand',PLAYER['hand'])+v.get('powers',PLAYER['powers'])>v.get('maxHand',PLAYER['maxHand']):return error('Opening cards and powers must fit in the hand')
     elif setup is not None or terrain is not None:return error('Practice setup requires practice mode')
+    import balance_recording
+    track=track and balance_recording.accepting()
     if track:
         import balance
         if not balance.enabled():return error('Balance is disabled on this server',409)
