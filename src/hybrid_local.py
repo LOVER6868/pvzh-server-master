@@ -375,7 +375,7 @@ def approve():
         if time.time()-c['seen']>90:return error('Phone selection expired; queue again',409)
         if not c['verified'] and (not manual_allowed(s) or x.get('manualConfirm') is not True):return error('Confirm the exact same native card_data bundle is installed on both sides',409)
         import web_crossplay as W
-        if s.get('recordBalance') and not W.auto_record_balance() and x.get('balanceConfirm') is not True:return error('Confirm both participants agreed to Balance recording',409)
+        if s.get('recordBalance') and os.environ.get('PVZH_AUTO_RECORD_BALANCE')!='1' and x.get('balanceConfirm') is not True:return error('Confirm both participants agreed to Balance recording',409)
         if s.get('practice') and x.get('practiceConfirm') is not True:return error('Confirm both participants agreed to the practice setup',409)
         if state(c['pid']) or state(s['web']):return error('A participant has another match',409)
         for pid,peer,side,sd in ((s['web'],c['pid'],s['side'],json.dumps(s['selection'],separators=(',',':'))),(c['pid'],s['web'],c['side'],c['sd'])):
