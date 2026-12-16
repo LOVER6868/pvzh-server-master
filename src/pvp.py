@@ -237,7 +237,7 @@ def pvp_send_update():
     if managed_match and cursor_relay.ENABLED:
         concession = conceding_faction(body.get('p'))
         code = cursor_relay.send(session, player_key(pid), player_key(recipient),
-                                 queue, body, MATCH_TTL, concession=concession, capture=balance.enabled() or state(pid).get('match_type') == 'hybrid_test' or spectator_capture(session))
+                                 queue, body, MATCH_TTL, concession=concession, capture=(balance.enabled() and __import__('balance_recording').match_accepting(session)) or state(pid).get('match_type') == 'hybrid_test' or spectator_capture(session))
         if code == -1:
             return failure('Match ended before update was queued', 403)
         if code == -2:
