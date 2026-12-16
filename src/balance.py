@@ -30,7 +30,7 @@ _log = logging.getLogger(__name__)
 
 
 def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='casual', profile=None, assumed_card_data=None, native_initial=None):
-    if not _TOKEN or not balance_recording.accepting():
+    if not _TOKEN or not balance_recording.match_accepting(match_id):
         return
     try:
         now = time.time()
