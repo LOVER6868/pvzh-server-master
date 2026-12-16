@@ -98,9 +98,13 @@ def finish(match_id, reason='client_completion', winner=None, conceded_by=None, 
         return
     try:
         with _lock:
-            record = _active.pop(match_id, None)
+            record = _active.get(match_id)
             now = time.time()
-            if record is None or now - record['startedAt'] > _ACTIVE_TTL or not balance_recording.accepting(record['startedAt']):
+            if record is None:return
+            # Keep the staged record if policy storage is temporarily unavailable.
+            policy=balance_recording.status()
+            _active.pop(match_id,None)
+            if now - record['startedAt'] > _ACTIVE_TTL or policy['paused'] or record['startedAt']<policy['cutoff']:
                 return
             record['finishedAt'] = now
             record['completionReason'] = reason
