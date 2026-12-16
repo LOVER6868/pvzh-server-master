@@ -66,7 +66,8 @@ def profile(x):
     visibility=x.get('watchVisibility','public')
     require(isinstance(visibility,str) and visibility in ('public','invite'),'Invalid spectator visibility')
     require(not bot or opp in ('web','native'),'Select Web only or Android only for bot play')
-    record=not sandbox and (record or W.auto_record_balance())
+    import balance_recording
+    record=not sandbox and balance_recording.accepting() and (record or W.auto_record_balance())
     require(not record or W.balance_available(),'Balance recording is unavailable',409)
     require(target is None or opp=='native' and isinstance(target,str) and H.ID.fullmatch(target),'Invalid reserved persona')
     require(not manual or (opp=='native' and target and H.allow_unattested() and target in ids('PVZH_ANONYMOUS_MANUAL_PERSONAS')),'Manual testing requires operator-authorized reserved persona',403)
@@ -124,7 +125,8 @@ def pair_web(k,t,entries):
         with r.lock(W.PREFIX+'create-lock',timeout=10,blocking_timeout=2):
             if not capacity_web() or (hosted and C.admission()):return False
             rid=secrets.token_hex(12);players=[t,p];tokens={v['side']:token() for v in players}
-            sandbox=bool(t.get('sandbox'));record=not sandbox and W.balance_available() and (W.auto_record_balance() or all(v.get('recordBalance',False) for v in players))
+            import balance_recording
+    sandbox=bool(t.get('sandbox'));record=not sandbox and balance_recording.accepting() and W.balance_available() and (W.auto_record_balance() or all(v.get('recordBalance',False) for v in players))
             s={'spectatorVersion':t['versionId'],'sandbox':sandbox,'balance':record,'balanceStatus':'waiting' if record else 'disabled','startedAt':time.time(),'compat':t['compat'],'seed':str(secrets.randbits(32)),'board':W.web_board(rid),'invite':'','tokens':tokens,'decks':{v['side']:v['deck'] for v in players},'names':{v['side']:v['name'] for v in players},'actions':[],'acks':{},'fault':None,'finished':False,'anonymous':True,'hostedWeb':hosted,'anonymousFull':(not hosted or hosted_spectator()) and all(v['full'] for v in players),'anonymousPublic':all(v.get('watchVisibility','public')=='public' for v in players),'lastSeen':{v['side']:time.time() for v in players}}
             with r.pipeline() as pipe:
                 write(W.PREFIX+rid,s,JOIN,pipe)
