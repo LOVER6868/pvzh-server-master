@@ -11,6 +11,7 @@ from threading import Lock
 
 from flask import request
 import match_recorder_report as recorder
+import balance_recording
 
 _TOKEN = os.environ.get('PVZH_BALANCE_TOKEN', '')
 _outbox = None
@@ -29,7 +30,7 @@ _log = logging.getLogger(__name__)
 
 
 def start(match_id, first, second, ruleset, *, replay_setup=None, match_type='casual', profile=None, assumed_card_data=None, native_initial=None):
-    if not _TOKEN:
+    if not _TOKEN or not balance_recording.accepting():
         return
     try:
         now = time.time()
@@ -99,7 +100,7 @@ def finish(match_id, reason='client_completion', winner=None, conceded_by=None, 
         with _lock:
             record = _active.pop(match_id, None)
             now = time.time()
-            if record is None or now - record['startedAt'] > _ACTIVE_TTL:
+            if record is None or now - record['startedAt'] > _ACTIVE_TTL or not balance_recording.accepting(record['startedAt']):
                 return
             record['finishedAt'] = now
             record['completionReason'] = reason
