@@ -132,10 +132,11 @@ def compatible(x):
     return {'catalog':x['catalog'],'engine':x['engine'],**({'versionId':version} if version is not None else {})}
 
 def auto_record_balance():
-    return os.environ.get('PVZH_AUTO_RECORD_BALANCE')=='1'
+    import balance_recording
+    return os.environ.get('PVZH_AUTO_RECORD_BALANCE')=='1' and balance_recording.accepting()
 
 def balance_available():
-    return ((auto_record_balance() or os.environ.get('PVZH_WEBPLAY_BALANCE_ENABLED')=='1') and
+    return ((os.environ.get('PVZH_AUTO_RECORD_BALANCE')=='1' or os.environ.get('PVZH_WEBPLAY_BALANCE_ENABLED')=='1') and
             os.environ.get('PVZH_BALANCE_DURABLE')=='1' and bool(os.environ.get('PVZH_BALANCE_TOKEN')))
 
 def canonical(x): return json.dumps(x, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
@@ -165,6 +166,7 @@ def web_record(room,s,val):
 
 def publish_balance(key,s):
     if s.get('sandbox') or not s.get('balance') or not s.get('finished') or s.get('fault') or s.get('balanceStatus')=='saved':return
+    if s.get('balanceDecision') is False:return
     if not balance_available():s['balanceStatus']='unavailable';save(key,s);return
     try:
         from balance_outbox import publish_web_record
@@ -227,7 +229,7 @@ def ready(s):
 def create():
     x=body(); side=x.get('side'); require(side in SIDES,'Invalid faction'); comp=compatible(x); profile=deck(x.get('deck'))
     room=secrets.token_hex(12); invite=side_token(); token=side_token()
-    opt=x.get('balance',False); require(type(opt) is bool,'Invalid Balance option'); opt=opt or auto_record_balance(); require(not opt or balance_available(),'Web Balance requires the local durable Balance service',409)
+    opt=x.get('balance',False); require(type(opt) is bool,'Invalid Balance option'); opt=opt or auto_record_balance(); import balance_recording; opt=opt and balance_recording.accepting(); require(not opt or balance_available(),'Web Balance requires the local durable Balance service',409)
     version=x.get('versionId')
     if version is not None and (not isinstance(version,str) or not re.fullmatch(r'(?:stock|custom|[pv]-[0-9a-f]{64})',version)):version=None
     s={'spectatorVersion':version,'balance':opt,'balanceStatus':'waiting' if opt else 'disabled','startedAt':time.time(),'compat':comp,'seed':str(secrets.randbits(32)),'board':web_board(room),'invite':invite,'tokens':{side:token},'decks':{side:profile},'names':{side:display_name(x.get('name'),side)},'actions':[],'acks':{},'fault':None,'finished':False}
@@ -297,7 +299,9 @@ def ack(room):
                 if not s['fault']: audit('divergence',key,s,acks=s['acks'])
                 s['fault']='State mismatch at sequence '+str(x['sequence'])
             elif val['finished'] and not s['finished']:
-                s['finished']=True; s['finishedAt']=time.time(); audit('finished',key,s,digest=val['digest'])
+                s['finished']=True; s['finishedAt']=time.time(); import balance_recording; s['balanceDecision']=balance_recording.accepting(s['startedAt']);
+            if s.get('balance') and not s['balanceDecision']:s['balance']=False;s['balanceStatus']='recording paused — not saved'
+            audit('finished',key,s,digest=val['digest'])
             elif not old or old['sequence']!=val['sequence']: audit('settled',key,s,digest=val['digest'],owner=val['owner'])
         save(key,s);publish_balance(key,s);return {'status':status(s),'fault':s['fault'],'balanceStatus':s.get('balanceStatus','disabled')}
     return with_room(room,run)
